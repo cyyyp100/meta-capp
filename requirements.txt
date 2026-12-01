@@ -36,10 +36,10 @@ pypdfium2==5.15.2
 Pillow==13.0.0            # PNG encoding of the rendered pages (PdfBitmap -> file)
 
 # Local API server (the app's backend) — runs on 127.0.0.1, embedded in the app
-fastapi==0.163.1
+fastapi==0.165.0
 uvicorn==0.54.0
 websockets==17.4          # WebSocket transport (reader + brainstorming streams)
-pydantic==2.14.3          # request bodies in server/routers (used directly)
+pydantic==2.14.4          # request bodies in server/routers (used directly)
 
 # Native desktop shell (embeds the local web UI in an OS window)
 pywebview==6.2.1
@@ -58,12 +58,12 @@ pythonnet==3.2.1 ; sys_platform == "win32"
 pypinyin==0.55.0
 
 # HTTP client — required by FastAPI's TestClient
-httpx==0.28.1
+httpx==0.29.0
 
 # Mozilla CA bundle for the opt-in update check (services/updates.py). Frozen
 # builds cannot rely on OpenSSL's compiled-in store: it points at the build
 # machine. Already pulled in by httpx; pinned here because the app imports it.
-certifi==2026.10.23
+certifi==2026.11.20
 
 # Testing (reportlab builds the PDF fixtures — test-only, never shipped)
 pytest==9.2.0
