@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A new dark theme: graphite and pale gold.** The dark theme moves from
+  navy blue to a near-neutral graphite, whose surfaces stand apart by
+  lightness rather than by borders. The amber accent becomes a pale,
+  orange-leaning gold kept for actions: keywords on library cards turn
+  neutral. In dark mode, PDF pages are dimmed to an old-paper cream, in the
+  reader and on library thumbnails; highlights and notes keep their colours.
+  The light theme is unchanged, except on *My progress*, where the curiosity
+  curve is now violet in both themes: its yellow was hard to tell from
+  attention.
+
 ## [0.2.7] — 2026-11-18
 
 These changes were first tagged as 0.2.6, whose release build failed (see

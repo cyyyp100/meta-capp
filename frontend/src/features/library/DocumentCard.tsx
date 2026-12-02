@@ -101,6 +101,9 @@ export function DocumentCard({
   const importedOn = doc.imported_at ? formatDay(doc.imported_at, lang) : "";
   // Le ruban couvrirait le bouton « Localiser… » de l'encart.
   const showRibbon = !doc.file_missing && (Boolean(doc.summary) || doc.keywords.length > 0 || pending);
+  // La vignette est l'image d'une page : elle prend la feuille « vieux papier »
+  // du thème sombre (tokens.css, `.page-sheet`), comme dans le lecteur.
+  const isPageThumb = !doc.file_missing && doc.extraction_engine !== "code";
 
   return (
     <ContextMenu>
@@ -123,7 +126,7 @@ export function DocumentCard({
       }}
       style={{ ...card, opacity: dragging ? 0.45 : 1 }}
     >
-      <div style={thumbnail}>
+      <div className={isPageThumb ? "page-sheet" : undefined} style={isPageThumb ? pageThumbnail : thumbnail}>
         {doc.file_missing ? (
           // Pas de vignette à rendre : le serveur répondrait 410. On dit ce
           // qui se passe, et on propose la seule chose utile à faire.
@@ -352,11 +355,17 @@ const card: React.CSSProperties = {
   cursor: "pointer",
 };
 
-const thumbnail: React.CSSProperties = {
+// Sans fond : celui de `.page-sheet` (tokens.css) porte la teinte de page, et
+// un fond en style inline l'emporterait sur la classe.
+const pageThumbnail: React.CSSProperties = {
   aspectRatio: "3 / 4",
-  background: "var(--bg-alt)",
   overflow: "hidden",
   position: "relative",
+};
+
+const thumbnail: React.CSSProperties = {
+  ...pageThumbnail,
+  background: "var(--bg-alt)",
 };
 
 const codeThumb: React.CSSProperties = {
@@ -417,10 +426,12 @@ const pendingText: React.CSSProperties = {
 };
 
 // Troncature au repos et libération au survol : tokens.css (`.doc-chip`).
+// `--tag` et non `--accent-soft` : en sombre les mots-clés sont neutres, l'or
+// se réserve à l'action ; en clair, le jeton pointe toujours sur l'ambre.
 const chip: React.CSSProperties = {
   border: "none",
-  background: "var(--accent-soft)",
-  color: "var(--accent-ink)",
+  background: "var(--tag)",
+  color: "var(--tag-ink)",
   borderRadius: 999,
   padding: "2px 7px",
   fontSize: 10,

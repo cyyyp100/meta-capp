@@ -131,6 +131,24 @@
   --find-hit: #f5a524;
   --find-current: #e8590c;
 
+  /* Teinte de la page PDF (lecteur et vignettes de bibliothèque). En clair elle
+     vaut le blanc et ne fait rien. En sombre la page est fondue en `multiply`
+     sur cette teinte (`.page-sheet`, plus bas) : son blanc DEVIENT la teinte,
+     son encre reste noire, et les surlignages, posés au-dessus, n'y passent
+     pas — ils gardent leurs couleurs. */
+  --page-tint: #ffffff;
+
+  /* Trois rôles qui suivaient un autre jeton et que le thème sombre détache.
+     En clair, ils pointent sur leur ancienne valeur : rien ne bouge.
+       --rail / --rail-border  le rail de navigation (AppLayout)
+       --tag / --tag-ink       les mots-clés des cartes de bibliothèque
+       --input-border          le bord des champs shadcn (`border-input`) */
+  --rail: var(--surface);
+  --rail-border: var(--border);
+  --tag: var(--accent-soft);
+  --tag-ink: var(--accent-ink);
+  --input-border: var(--border);
+
   /* Prise de notes : la palette FERMÉE des étiquettes (config/settings.py,
      ANNOTATION_COLORS ; tests/test_annotation_palette_tokens.py). Dans `:root`
      seulement : comme les surlignages et la recherche, elle se pose sur une
@@ -212,80 +230,106 @@
 }
 
 [data-theme="dark"] {
-  /* Le thème sombre est le bleu nuit de l'identité, pas un gris neutre : c'est
-     ici que #0b1220 est réellement la couleur du produit.
+  /* GRAPHITE ET OR PÂLE (déc. 2026). Le sombre n'est plus le bleu nuit de
+     l'identité : c'est un graphite presque sans chroma (b* ≈ -2), et l'accent
+     passe de l'ambre à un or pâle. Le clair, lui, reste bleu nuit et ambre.
 
-     LA RAMPE A ÉTÉ DESCENDUE D'ENVIRON 2,5 POINTS DE CLARTÉ (teinte et
-     saturation inchangées : ~221°, on reste dans le même bleu). Le fond était
-     assez clair pour que l'ambre lui saute dessus ; il fait désormais nuit pour
-     de bon, et l'accent — assombri lui aussi, voir plus bas — s'y pose au lieu
-     d'y crier. Les deux mouvements vont ensemble : n'en refaire qu'un seul
-     ramènerait le heurt.
+     Ce que le bleu nuit coûtait, mesuré sur la v0.2.7 :
+       - fond, carte, carte claire à L* 3,6 / 7,4 / 11,3 — moins de 4 points
+         entre chaque niveau, si bien que la hiérarchie ne tenait que par une
+         bordure d'1 px autour de chaque bloc ;
+       - #f8fafc sur #080d17 = 18,6:1, du blanc qui scintille en lecture longue ;
+       - un ambre qui débordait dans le contenu (15 mots-clés ambrés sur les
+         3 cartes d'une bibliothèque) et une page PDF blanc pur sur le quasi-noir.
+     Cinq pistes ont été comparées sur maquette (Nuit d'encre, Crépuscule,
+     Graphite, Lampe de bureau, Tableau noir) ; celle-ci a été retenue.
 
-     `#0b1220` reste l'encre (`--on-accent`, `--on-status`) : c'est la valeur
-     d'identité, elle n'a pas à suivre le fond. */
-  --bg: #080d17;
-  --bg-alt: #0b121f;
-  --surface: #0f1626;
-  --surface-soft: #161e2e;
-  --border: #1f293f;
-  --border-strong: #2d3953;
+     LE RELIEF PASSE PAR LA CLARTÉ, PAS PAR LES BORDURES. La rampe est élargie —
+     L* 5,4 / 7,2 / 10,8 / 15,7 pour fond, fond alterné, carte, carte claire :
+     5,4 points entre le fond et une carte, assez pour qu'elle s'en détache
+     seule. `--border` n'est plus qu'un filet (1,22:1 sur la carte) : il
+     subsiste sur les 160 blocs qui en portent un en dur, mais ne dessine plus
+     l'écran. Les champs, eux, ont besoin d'un bord net : `--input-border`
+     pointe sur `--border-strong`.
 
-  --text: #f8fafc;
-  --text-soft: #cbd5e1;
-  --muted: #94a3b8;
-  --muted-light: #64748b;
+     Texte cassé : #ebebed sur le fond fait 15,7:1 au lieu de 18,6:1. */
+  --bg: #111214;
+  --bg-alt: #151618;
+  --surface: #1c1d20;
+  --surface-soft: #26272b;
+  --border: #2b2d31;
+  --border-strong: #44474d;
+  --input-border: var(--border-strong);
 
-  /* L'accent A FINI PAR CHANGER de valeur entre les deux thèmes. Il gardait
-     exactement `#f59e0b` partout — élégant sur le papier, agressif à l'écran :
-     un ambre à 92 % de saturation sur un fond de nuit, c'est un phare, et le
-     bleu ne tenait plus l'écran face à lui.
+  --text: #ebebed;
+  --text-soft: #c6c7cb;
+  --muted: #9a9ca2;
+  --muted-light: #707278;
 
-     Ici il descend d'un cran et se désature (hsl 35° 79 % 48 % contre 38° 92 %
-     50 %) : la marque reste immédiatement reconnaissable, elle cesse de brûler.
-     Le contraste ne paie pas l'opération — 6,78:1 avec l'encre bleu nuit
-     `--on-accent`, très au-dessus du seuil de 4,5:1 que le test e2e
-     « texte posé sur l'accent » vérifie dans les deux thèmes.
+  /* L'OR PÂLE. L'ambre (#d98a19) restait un orange vif sur un fond neutre ;
+     l'or pâle (hsl 35,5° 69 % 66 %, L* 76) a la même chaleur sans crier :
+     orangé mais pâle — chroma 44 en CIELAB, contre 69 pour l'ambre —, il se
+     lit comme la lumière de l'écran plutôt que comme une alerte.
 
-     `--accent-hover` reste UN CRAN PLUS CLAIR que `--accent` : en sombre, le
-     survol s'éclaire. `--accent-ink` est du texte et se lit sur le fond sombre
-     (9,03:1 sur `--bg`, 7,75:1 sur `--surface-soft`) ; il suit l'accent vers le
-     bas sans passer sous le seuil. Le lavis suit la rampe de fonds. */
-  --accent: #d98a19;
-  --accent-hover: #eb9c2a;
-  --accent-ink: #e5a531;
-  --accent-soft: #261b07;
-  --on-accent: #0b1220;
+     SA TEINTE EST AU PLANCHER. Plus orangé, il rejoindrait le rose-rouge de
+     `--danger`, dont seule la teinte le sépare : 41,7° d'écart, pour 1,37:1
+     et 0,12 de saturation, et le test e2e « signaux distinguables » demande
+     plus de 40°. Le pousser plus loin vers l'orange demande d'abord
+     d'éloigner `--danger`.
 
-  --hover-surface: #172136;
-  --hover-ink: #f8fafc;
+     Il est assez clair pour ÉCRIRE presque tel quel : `--accent-ink`
+     (#edc17f) ne s'éclaircit que d'un cran, 10,1:1 sur une carte, 8,9:1 sur
+     `--surface-soft`. L'encre posée dessus n'est plus le bleu nuit
+     d'identité, qui verdissait l'or : c'est un brun presque noir, #17140c,
+     à 9,6:1 (seuil du test e2e : 4,5:1). `--accent-hover` s'éclaircit :
+     en sombre, le survol monte vers la lumière. */
+  --accent: #e4b36c;
+  --accent-hover: #efc483;
+  --accent-ink: #edc17f;
+  --accent-soft: #312a21;
+  --on-accent: #17140c;
 
-  --code-comment: #7c8aa3;
+  /* Survol des menus et item actif du rail : un cran de la rampe, neutre. */
+  --hover-surface: #25262a;
+  --hover-ink: #ebebed;
+
+  /* Le rail recule sous le fond, sans bordure : la navigation s'efface,
+     le contenu avance. */
+  --rail: #0c0d0e;
+  --rail-border: transparent;
+
+  /* Les mots-clés des cartes passent en neutre : l'or se réserve à l'action
+     (boutons, progression, focus, rail actif). */
+  --tag: var(--surface-soft);
+  --tag-ink: var(--text-soft);
+
+  /* « Vieux papier » : la page PDF n'est plus le seul objet blanc de l'écran.
+     Une teinte crème à peine chaude (L* 92) plutôt qu'un gris : elle accorde
+     la page à l'or, et le noir de la page, que le fondu laisse noir, y tient
+     17,0:1 (21:1 sur le blanc). */
+  --page-tint: #ebe7de;
+
+  --code-comment: #8b8f98;
   --code-string: #5eead4;
   --code-keyword: #f0abfc;
   --code-number: #7dd3fc;
 
-  --success: #34d399;
-  --success-soft: #0e2b23;
-  /* La terre cuite du thème clair, portée ici — et c'est la SATURATION qu'il
-     fallait porter, pas seulement la teinte. `#eba883` ne retenait que la
-     seconde : à 14° de l'ambre sombre `#d98a19` ET à 0,07 de saturation, les
-     deux paliers de la jauge redevenaient la même couleur, exactement le
-     défaut que le passage à la terre cuite avait corrigé en clair. `#d49b77`
-     rétablit l'écart voulu (0,27 de saturation, comme les 0,48 du thème clair)
-     sans changer de famille : ΔE 6,9 avec l'ancienne valeur, invisible à l'œil
-     hors comparaison directe. 7,81:1 avec l'encre bleu nuit, 7,53:1 en texte
-     sur la surface sombre — les deux rôles de `--warning` tiennent. */
-  --warning: #d49b77;
-  --warning-soft: #221510;
-  /* Rose-rouge et non rouge pur : mesuré, l'ancien `#f87171` n'était qu'à 37,7°
-     de teinte de l'ambre de la marque et à 1,29:1 — deux pastilles voisines s'y
-     confondaient dans le thème sombre. Celui-ci ouvre l'écart à 46,4° sans rien
-     perdre en lisibilité (6,96:1 avec l'encre bleu nuit). */
-  --danger: #fb7185;
-  --danger-soft: #2e1620;
+  --success: #52c690;
+  --success-soft: #15281f;
+  /* La terre cuite A DÛ BOUGER AVEC L'OR, et pour la même raison qu'en clair :
+     l'ancienne `#d49b77` n'était qu'à 12° de l'or pâle, 1,25:1 et 0,17 de
+     saturation d'écart — sous les trois seuils du test e2e « signaux
+     distinguables ». `#c78d7a` (hsl 15° 41 % 63 %) creuse l'écart par la
+     SATURATION, comme en clair : 0,28 contre l'or, ΔE 28,6 avec `--accent`,
+     28,9 avec `--accent-ink` (le voisin qui écrit le palier médian du Profil),
+     26,8 avec `--danger`. Plus terne, elle reste lisible dans ses deux rôles :
+     6,0:1 en texte sur une carte, 6,7:1 sous l'encre `--on-status`. */
+  --warning: #c78d7a;
+  --warning-soft: #2a1e1a;
+  --danger: #f17c88;
+  --danger-soft: #2d1a1e;
   /* Les trois statuts s'éclaircissent en sombre : c'est l'encre qui fonce. */
-  --on-status: #0b1220;
+  --on-status: #111214;
 
   --tone-1: #ff8787;
   --tone-2: #ffa94d;
@@ -296,9 +340,9 @@
   --gender-f: #f783ac;
   --gender-n: #69db7c;
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 8px rgba(0, 0, 0, 0.25);
-  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.3);
-  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.45), 0 24px 64px rgba(0, 0, 0, 0.4);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.25);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5), 0 24px 64px rgba(0, 0, 0, 0.4);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -394,7 +438,9 @@ html {
      le rouge ne ferait que 2,67:1. Les deux ne peuvent pas partager. */
   --color-destructive-foreground: var(--on-status);
   --color-border: var(--border);
-  --color-input: var(--border);
+  /* Son propre jeton : en sombre la bordure générale n'est plus qu'un filet,
+     et un champ de saisie a besoin d'un bord qu'on voit. */
+  --color-input: var(--input-border);
   --color-ring: var(--accent);
 
   /* Vocabulaire propre à Meta-Capp */
@@ -411,6 +457,8 @@ html {
   --color-surface-soft: var(--surface-soft);
   --color-canvas-alt: var(--bg-alt);
   --color-border-strong: var(--border-strong);
+  --color-rail: var(--rail);
+  --color-rail-border: var(--rail-border);
   --color-text-soft: var(--text-soft);
   --color-muted-light: var(--muted-light);
   --color-success: var(--success);
@@ -846,6 +894,21 @@ input[type="search"]::-webkit-search-cancel-button {
 .doc-card:hover:not([data-dragging="true"]) .doc-chip,
 .doc-card:focus-within:not([data-dragging="true"]) .doc-chip {
   max-width: none;
+}
+
+/* Feuille de page PDF (features/reader/PdfPage, vignettes de
+   features/library/DocumentCard) : le fond porte `--page-tint`, l'image y est
+   fondue en `multiply` — en sombre seulement, le clair n'a rien à fondre. Le
+   blanc de la page prend la teinte, l'encre reste noire. `isolation` borne le
+   fondu à la feuille : sans lui, l'image se fondrait aussi dans le fond de
+   l'écran. Les calques posés APRÈS l'image (surlignages, notes, calque de
+   texte) ne sont pas fondus et gardent leurs couleurs. */
+.page-sheet {
+  background: var(--page-tint);
+  isolation: isolate;
+}
+[data-theme="dark"] .page-sheet > img {
+  mix-blend-mode: multiply;
 }
 
 /* Référence de page cliquable dans une réponse de Clikoda (« p.29 »), injectée
