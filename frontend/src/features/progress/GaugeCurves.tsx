@@ -30,12 +30,17 @@ import { useT } from "../../i18n";
 import { criterionLabel } from "../stats/labels";
 
 /** Une teinte par jauge, prises dans les jetons — jamais des littéraux. Six
- *  séries superposées ont besoin d'être distinguables, pas assorties. */
+ *  séries superposées ont besoin d'être distinguables, pas assorties.
+ *  La curiosité était le jaune de surlignage (`--hl-key`, #f2c12e) : à 7° de
+ *  teinte et 0,04 de saturation de l'ambre clair (ΔE 21), elle se confondait
+ *  avec l'attention, peinte à l'accent. Le violet des étiquettes s'en écarte
+ *  franchement : sa plus proche voisine, le magenta de la créativité, reste
+ *  à ΔE 33 dans les deux thèmes. */
 const GAUGE_COLOR: Record<string, string> = {
   attention: "var(--accent)",
   context_comprehension: "var(--hl-explain)",
   retention: "var(--success)",
-  curiosity: "var(--hl-key)",
+  curiosity: "var(--note-violet)",
   creativity: "var(--code-keyword)",
   meta_cognition: "var(--warning)",
 };

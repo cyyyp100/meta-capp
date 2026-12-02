@@ -79,7 +79,7 @@ export function AppLayout() {
 
   return (
     <div className="flex h-full">
-      <aside className="flex w-58 shrink-0 flex-col border-r border-border bg-surface px-3.5 py-5.5">
+      <aside className="flex w-58 shrink-0 flex-col border-r border-rail-border bg-rail px-3.5 py-5.5">
         {/* Le logo est l'icône de l'application, en version petite taille
             (scripts/build_icons.py) : à 28 px, le dessin complet perd son œil. */}
         <div

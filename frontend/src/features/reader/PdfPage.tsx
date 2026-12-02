@@ -200,6 +200,8 @@ export const PdfPage = memo(function PdfPage({
   return (
     <div
       data-page={page}
+      // Fond et fondu « vieux papier » du thème sombre : tokens.css (`.page-sheet`).
+      className="page-sheet"
       // Ancre de la visite guidée, sur la PREMIÈRE page seulement :
       // `querySelector` prend le premier élément trouvé, donc la
       // poser sur toutes reviendrait au même — mais dire « la page
@@ -231,7 +233,6 @@ export const PdfPage = memo(function PdfPage({
         position: "relative",
         width,
         aspectRatio: `${w} / ${h}`,
-        background: "var(--surface)",
         boxShadow: "var(--shadow-md)",
         borderRadius: 4,
         overflow: "hidden",
