@@ -292,6 +292,25 @@ def test_an_instance_from_before_the_database_state_route_is_reopened(monkeypatc
     assert shell._claim_or_reopen() == (None, NONCE)
 
 
+def test_a_404_alone_never_proves_the_token(monkeypatch, tmp_path):
+    """Le repli sur `/api/preferences` n'accepte qu'un 200 : un 404 sur l'état
+    de la base suivi d'un refus n'est pas une preuve, et le port reste « tenu
+    par une instance qu'on ne peut pas rouvrir »."""
+    monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
+    shell._write_instance(NONCE)
+    monkeypatch.setattr(shell, "_claim_port", lambda: None)
+    monkeypatch.setattr(shell, "_INSTANCE_FILE_GRACE_S", 0.4)
+
+    def api_status(path, token):
+        if path == "/api/health":
+            return 200
+        return 404 if path == "/api/health/database" else 403
+
+    monkeypatch.setattr(shell, "_api_status", api_status)
+    with pytest.raises(RuntimeError, match="autre instance de Meta-Capp"):
+        shell._claim_or_reopen()
+
+
 def test_an_instance_still_starting_is_waited_for(monkeypatch, tmp_path):
     """Double-clic impatient : la première instance ne répond pas encore, puis
     répond et écrit son fichier — on la rouvre au lieu d'échouer."""

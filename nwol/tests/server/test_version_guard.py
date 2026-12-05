@@ -372,6 +372,23 @@ def test_an_unreadable_version_is_refused_without_writing(data_dir, tmp_path, sc
     assert _dump(data_dir / "nwol.db") == content_before
 
 
+def test_a_file_that_is_not_a_database_is_refused_untouched(data_dir):
+    """Un mauvais fichier remis à la main à la place de nwol.db (la FAQ invite à
+    manipuler ces fichiers) : l'écran général, et le fichier n'est pas touché.
+    Avant, le démarrage plantait sans rien montrer."""
+    db_path = data_dir / "nwol.db"
+    db_path.write_bytes(b"ceci n'est pas une base SQLite, mais les notes de quelqu'un" * 100)
+    before = _snapshot(data_dir)
+
+    with _running_app() as client:
+        assert client.get("/api/health/database").json() == {"state": "unavailable"}
+        assert client.get("/api/library/documents").status_code == 503
+    import db
+
+    db.close_connection()
+    assert _snapshot(data_dir) == before
+
+
 def test_the_launch_token_is_still_checked_on_the_database_state(data_dir, monkeypatch):
     """Base refusée : `/api/health/database` répond toujours, mais derrière le
     nonce — c'est là qu'un second lancement vérifie celui de l'instance."""

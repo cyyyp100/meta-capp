@@ -348,13 +348,16 @@ def initialize_schema(*, copy_before_migration: bool = True) -> None:
     `copy_before_migration=False` : seulement pour la restauration d'une
     sauvegarde (`services/data_export.import_db`), où le fichier choisi par
     l'élève EST la copie d'avant migration."""
-    conn = get_connection()
     try:
+        conn = get_connection()
         current = read_schema_version(conn)
     except (ValueError, sqlite3.Error) as exc:
-        # Une table sans colonne `version` lève une erreur SQLite, pas une
-        # ValueError ; une base illisible aussi. Dans tous les cas : rien
-        # d'écrit, et l'écran général plutôt qu'un démarrage qui plante.
+        # Une base qui ne s'ouvre pas (un fichier qui n'est pas une base
+        # SQLite, remis à la main à la place de nwol.db ; un verrou tenu par un
+        # autre programme), ou dont la version ne se lit pas (une vue, une
+        # table sans colonne `version`). Rien n'a été écrit : l'écran général,
+        # plutôt qu'un démarrage qui plante sans rien montrer. Un refus de la
+        # garde (DatabaseUnavailable) n'est pas une de ces erreurs : il passe.
         reason = DatabaseUnavailable(str(exc))
         refuse(reason)
         raise reason from exc
