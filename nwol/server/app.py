@@ -13,9 +13,11 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from db import DatabaseUnavailable
 from i18n import t
 from server import security
 from server.config import APP_VERSION, DEV_ORIGINS, FRONTEND_DIST
+from server.database_guard import DatabaseGuard, database_unavailable
 from server.routers import (
     about,
     annotations,
@@ -47,7 +49,16 @@ async def _lifespan(_app: FastAPI):
     # Initialisation DB (idempotente) au démarrage, comme NWoLApp.__init__.
     from db.schema import initialize_schema
 
-    initialize_schema()
+    try:
+        initialize_schema()
+    except DatabaseUnavailable:
+        # Base refusée (B1 : écrite par une version plus récente). Le serveur
+        # démarre quand même, pour que l'interface dise pourquoi, mais SANS
+        # aucune des étapes qui suivent : toutes lisent ou écrivent la base.
+        # `DatabaseGuard` répond pour elle à chaque requête.
+        logger.warning("Serveur Meta-Capp prêt (v%s), sans base de données.", APP_VERSION)
+        yield
+        return
     # Restaure la langue choisie : elle pilote l'i18n backend ET les prompts LLM.
     preferences.apply_stored_lang()
     # Une visite guidée ne survit pas à un redémarrage : un document de
@@ -183,6 +194,7 @@ def create_app() -> FastAPI:
     )
     app.add_exception_handler(Exception, _unhandled_error)
     app.add_exception_handler(DocumentFileMissing, _file_missing)
+    app.add_exception_handler(DatabaseUnavailable, database_unavailable)
 
     app.add_middleware(
         CORSMiddleware,
@@ -190,6 +202,10 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    # Base refusée (B1) : toute l'API répond 503, sauf ce que l'écran « Mets à
+    # jour Meta-Capp » interroge. Sous `LocalOnlyGuard` (les gardes S1 passent
+    # d'abord) et sous `SecurityHeaders` (ses réponses portent les en-têtes).
+    app.add_middleware(DatabaseGuard)
     app.add_middleware(security.SecurityHeaders)
     # Ajouté en dernier -> exécuté en premier (garde la plus externe, HTTP + WS).
     app.add_middleware(security.LocalOnlyGuard)

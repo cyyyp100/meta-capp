@@ -25,6 +25,7 @@ import type {
   AnnotationLabel,
   AnnotationLabelsPayload,
   AnnotationStyle,
+  DatabaseState,
   DocumentAnnotations,
   DocumentDetail,
   DocumentSummary,
@@ -133,6 +134,8 @@ async function apiError(res: Response): Promise<ApiError> {
 
 export const api = {
   health: () => getJSON<Health>("/api/health"),
+  /** La base sert-elle ? Lu avant de monter l'application (features/shell/DatabaseGate). */
+  databaseState: () => getJSON<DatabaseState>("/api/health/database"),
   /** Mentions des licences tierces embarquées (texte brut) ; 404 en dev si non générées. */
   aboutNotices: () =>
     fetch("/api/about/notices").then(async (r) => {
@@ -503,13 +506,15 @@ export const api = {
       return r.json();
     }),
   // ── Sauvegarde / restauration des données ────────────────────────────────────
+  // `ApiError` : son `code` distingue une sauvegarde venue d'une version plus
+  // récente (`backup_too_new`) d'un fichier qui n'en est pas une.
   importDb: (content: ArrayBuffer) =>
     fetch("/api/data/import", {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
       body: content,
     }).then(async (r) => {
-      if (!r.ok) throw new Error((await r.json())?.detail ?? `${r.status}`);
+      if (!r.ok) throw await apiError(r);
       return r.json() as Promise<{ restored: boolean }>;
     }),
   // Effacement total (S10/RGPD) : le serveur exige la confirmation exacte.

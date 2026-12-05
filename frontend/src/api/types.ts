@@ -48,6 +48,13 @@ export interface Health {
   version: string;
 }
 
+/** La base sert-elle (`GET /api/health/database`) ? Sinon, pourquoi : écrite
+ *  par une version plus récente de Meta-Capp (`too_new`, B1). */
+export type DatabaseState =
+  | { state: "ok" }
+  | { state: "too_new"; found: number; supported: number; download_url: string }
+  | { state: "unavailable" };
+
 export interface DocumentSummary {
   id: number;
   title: string;

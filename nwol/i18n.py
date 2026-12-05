@@ -142,6 +142,17 @@ STRINGS: dict[str, dict[str, str]] = {
         # « Localiser le fichier » (services/relink) : refus traduits, renvoyés
         # tels quels par le serveur et affichés par l'interface.
         "library.file_missing": "Fichier introuvable : il a été déplacé, renommé ou supprimé depuis l'import.",
+        # Base refusée (server/database_guard) et restauration refusée
+        # (services/data_export) : la base n'a pas été touchée.
+        "db.unavailable": "Meta-Capp ne peut pas ouvrir tes données : rien n'a été modifié.",
+        "db.too_new": (
+            "Tes données ont été enregistrées par une version plus récente de Meta-Capp. "
+            "Mets à jour Meta-Capp pour les retrouver : cette version n'y touche pas."
+        ),
+        "data.import_too_new": (
+            "Cette sauvegarde vient d'une version plus récente de Meta-Capp. "
+            "Mets à jour Meta-Capp pour la restaurer."
+        ),
         "library.relink_different_file": (
             "Ce fichier ne correspond pas au document importé : son contenu a changé depuis l'import."
         ),
@@ -348,6 +359,15 @@ STRINGS: dict[str, dict[str, str]] = {
         "annotations.error.rects": "Invalid highlight area.",
         "annotations.error.position": "Invalid sticky note position.",
         "library.file_missing": "File not found: it was moved, renamed or deleted since the import.",
+        "db.unavailable": "Meta-Capp cannot open your data: nothing was changed.",
+        "db.too_new": (
+            "Your data was saved by a newer version of Meta-Capp. "
+            "Update Meta-Capp to get it back: this version leaves it untouched."
+        ),
+        "data.import_too_new": (
+            "This backup comes from a newer version of Meta-Capp. "
+            "Update Meta-Capp to restore it."
+        ),
         "library.relink_different_file": (
             "This file does not match the imported document: its content has changed since the import."
         ),

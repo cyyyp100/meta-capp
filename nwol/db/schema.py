@@ -1,7 +1,8 @@
 # db/schema.py — Création des tables SQLite
 import logging
-from db import get_connection
+from db import DatabaseTooNew, get_connection, migrations, refuse
 from db.migrations import run_migrations
+from db.version import read_schema_version
 
 logger = logging.getLogger("DB.schema")
 
@@ -327,7 +328,19 @@ CREATE INDEX IF NOT EXISTS idx_bm_discussion ON brainstorm_messages(discussion_i
 
 
 def initialize_schema() -> None:
+    """Crée ou met à jour le schéma de la base.
+
+    Une base plus récente que l'application n'est jamais modifiée (B1) :
+    `get_connection` la refuse sans l'ouvrir en écriture, et la version est
+    relue ici, avant toute écriture, pour le cas où cette lecture seule n'a pas
+    abouti. La base est alors refusée pour tout le processus, et l'exception
+    remonte au lifespan, qui démarre le serveur sans elle."""
     conn = get_connection()
+    current = read_schema_version(conn)
+    if current is not None and current > migrations.TARGET_SCHEMA_VERSION:
+        reason = DatabaseTooNew(current, migrations.TARGET_SCHEMA_VERSION)
+        refuse(reason)
+        raise reason
     with conn:
         conn.executescript(SCHEMA_SQL)
         run_migrations(conn)

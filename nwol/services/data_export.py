@@ -14,6 +14,9 @@ from pathlib import Path
 
 import db
 from config.settings import ASSETS_DIR, LOG_FILE
+from db import migrations
+from db.version import read_schema_version
+from i18n import t
 
 logger = logging.getLogger("services.data_export")
 
@@ -21,6 +24,12 @@ SQLITE_MAGIC = b"SQLite format 3\x00"
 MAX_IMPORT_BYTES = 512 * 1024 * 1024  # garde-fou grossier (DB locale ~Mo)
 # Copie de la base prise juste avant une restauration : `nwol.db.pre-import-…`.
 SAFETY_BACKUP_MARK = ".pre-import-"
+
+
+class BackupTooNew(ValueError):
+    """La sauvegarde vient d'une version de Meta-Capp plus récente que celle-ci
+    (B1) : la restaurer, ce serait installer une base que cette version ne sait
+    pas lire, et qu'elle ne doit pas modifier."""
 
 
 def export_db() -> str:
@@ -41,7 +50,9 @@ def import_db(content: bytes) -> dict:
     la DB vivante via l'API backup (les connexions des autres threads restent
     valides), backup de sécurité de l'existant, et re-migration.
 
-    Lève ValueError si le fichier n'est pas une sauvegarde exploitable."""
+    Lève BackupTooNew si la sauvegarde vient d'une version plus récente de
+    Meta-Capp, ValueError si le fichier n'est pas une sauvegarde exploitable.
+    Dans les deux cas, la base en service n'a pas été touchée."""
     if not content or len(content) > MAX_IMPORT_BYTES:
         raise ValueError("Fichier de sauvegarde vide ou trop volumineux")
     if not content.startswith(SQLITE_MAGIC):
@@ -52,6 +63,9 @@ def import_db(content: bytes) -> dict:
     try:
         src = sqlite3.connect(str(tmp))
         try:
+            # Le fichier vient de n'importe où : les expressions de son schéma
+            # (colonnes générées, vues) n'appellent que des fonctions sans effet.
+            src.execute("PRAGMA trusted_schema=OFF")
             ok = src.execute("PRAGMA integrity_check").fetchone()[0]
             if ok != "ok":
                 raise ValueError("Sauvegarde corrompue (integrity_check)")
@@ -60,6 +74,14 @@ def import_db(content: bytes) -> dict:
             ).fetchone()
             if has_docs is None:
                 raise ValueError("Sauvegarde invalide (schéma Meta-Capp absent)")
+            # B1 : refusée AVANT la copie de sécurité et avant toute écriture
+            # dans la base en service.
+            try:
+                version = read_schema_version(src)
+            except ValueError as exc:
+                raise ValueError("Sauvegarde invalide (version de schéma illisible)") from exc
+            if version is not None and version > migrations.TARGET_SCHEMA_VERSION:
+                raise BackupTooNew(t("data.import_too_new"))
 
             # Copie de sécurité de la base actuelle avant remplacement. VACUUM
             # INTO et non une copie du fichier : en WAL, les dernières écritures

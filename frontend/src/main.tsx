@@ -10,6 +10,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { App } from "./App";
 import { queryClient } from "./api/queryClient";
 import { initLaunchToken } from "./api/security";
+import { DatabaseGate } from "./features/shell/DatabaseGate";
 // Polices embarquées : voir l'en-tête de fonts.css (aucun CDN).
 import "./theme/fonts.css";
 import "./theme/tokens.css";
@@ -25,7 +26,11 @@ createRoot(document.getElementById("root")!).render(
       <TooltipProvider delayDuration={250} skipDelayDuration={500}>
         <ConfirmProvider>
           <BrowserRouter>
-            <App />
+            {/* Une base refusée (écrite par une version plus récente) : un écran
+                « Mets à jour Meta-Capp » à la place de toute l'application. */}
+            <DatabaseGate>
+              <App />
+            </DatabaseGate>
           </BrowserRouter>
         </ConfirmProvider>
         {/* Rendu en portail, hors du Router : les toasts survivent aux changements

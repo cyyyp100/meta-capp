@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
@@ -46,11 +46,14 @@ def export_logs() -> FileResponse:
     return _serve_then_cleanup(path, "application/zip")
 
 
-@router.post("/import")
-async def import_db(request: Request) -> dict:
+@router.post("/import", response_model=None)
+async def import_db(request: Request) -> dict | JSONResponse:
     content = await request.body()
     try:
         return data_export.import_db(content)
+    except data_export.BackupTooNew as exc:
+        # Un état connu, pas un fichier abîmé : l'interface le dit autrement (B1).
+        return JSONResponse({"detail": str(exc), "code": "backup_too_new"}, status_code=409)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
