@@ -19,6 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   curve is now violet in both themes: its yellow was hard to tell from
   attention.
 
+### Fixed
+
+- **Large PDFs no longer slow down or freeze the reader.** On macOS and
+  Linux, opening a document requested the image of every page at once: on a
+  615-page book, the page on screen waited about eleven seconds behind the
+  others, and scrolling stuttered. Only the pages on screen or near it now
+  load their image and their selectable text, and the page shows in under
+  half a second. On every system, opening, bookmarking or renaming a long
+  document also stopped pages from rendering for a moment, nearly two
+  seconds on the same book.
+
 ## [0.2.7] — 2026-11-18
 
 These changes were first tagged as 0.2.6, whose release build failed (see

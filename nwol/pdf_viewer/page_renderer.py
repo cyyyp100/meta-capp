@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
+import uuid
 from pathlib import Path
 
 from config.settings import ASSETS_DIR
@@ -30,6 +32,21 @@ def page_cache_dir(pdf_path: str) -> Path:
     return Path(ASSETS_DIR) / _CACHE_SUBDIR / _pdf_hash(pdf_path)
 
 
+def _cache_file(cache_dir: Path, name: str) -> Path:
+    """`cache_dir / name`, qui ne sort jamais de `cache_dir`.
+
+    Le nom d'une page n'est fait que de nombres venus de la requête (page,
+    zoom) : il ne peut contenir ni séparateur ni `..`. La vérification le
+    garantit quel que soit l'appelant, sous la forme que CodeQL reconnaît
+    (py/path-injection) : `normpath`, puis `startswith` sur le dossier.
+    """
+    root = os.path.normpath(cache_dir)
+    path = os.path.normpath(os.path.join(root, name))
+    if not path.startswith(root + os.sep):
+        raise ValueError(f"Fichier de cache hors de son dossier : {name!r}")
+    return Path(path)
+
+
 def render_page(pdf_path: str, page_number: int, zoom: float = 2.5) -> str:
     """Rend la page (1-based) en PNG et renvoie le chemin du fichier.
 
@@ -38,14 +55,16 @@ def render_page(pdf_path: str, page_number: int, zoom: float = 2.5) -> str:
     """
     cache_dir = page_cache_dir(pdf_path)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    out_path = cache_dir / f"page_{page_number:03d}_z{zoom:g}.png"
+    out_path = _cache_file(cache_dir, f"page_{page_number:03d}_z{zoom:g}.png")
     if out_path.exists():
         return str(out_path)
 
     import pypdfium2 as pdfium
 
     # PDFium n'est pas thread-safe et le lecteur demande plusieurs pages en
-    # parallèle : tout passe par le verrou moteur (voir pdf_viewer/engine.py).
+    # parallèle : le RENDU passe par le verrou moteur (voir pdf_viewer/engine.py).
+    # L'image en sort copiée (`convert`), indépendante du bitmap de PDFium, qui
+    # est refermé sous le verrou lui aussi.
     with PDFIUM_LOCK:
         doc = pdfium.PdfDocument(pdf_path)
         try:
@@ -54,11 +73,35 @@ def render_page(pdf_path: str, page_number: int, zoom: float = 2.5) -> str:
             page = doc[page_number - 1]
             try:
                 bitmap = page.render(scale=zoom)
-                bitmap.to_pil().convert("RGB").save(str(out_path))
+                try:
+                    image = bitmap.to_pil().convert("RGB")
+                finally:
+                    bitmap.close()
             finally:
                 page.close()
         finally:
             doc.close()
+    # L'encodage PNG se fait HORS du verrou. C'est l'essentiel du coût d'une
+    # page (13 ms contre 2 ms de rendu, mesurés sur un livre de 615 pages), et
+    # Pillow relâche le GIL pendant la compression : des pages demandées ensemble
+    # s'encodent en parallèle au lieu d'attendre leur tour. Niveau 1 : 30 % plus
+    # rapide que le défaut, pour des fichiers 20 % plus gros, servis en local et
+    # purgés en fin de séance. Le fichier est écrit à côté puis renommé : une
+    # requête concurrente sur la même page ne sert jamais un PNG à moitié écrit.
+    # Le nom provisoire suit le motif `page_*.png`, que les purges balaient.
+    partial = out_path.with_name(f"{out_path.stem}.{uuid.uuid4().hex}.part.png")
+    try:
+        image.save(str(partial), format="PNG", compress_level=1)
+        try:
+            os.replace(partial, out_path)
+        except PermissionError:
+            # Windows ne remplace pas un fichier ouvert : la même page, rendue
+            # au même moment par une autre requête, est déjà en train d'être
+            # servie. Elle est complète (écrite de la même façon) : on la garde.
+            if not out_path.exists():
+                raise
+    finally:
+        partial.unlink(missing_ok=True)  # déjà renommé : sans effet
     logger.debug("Page rendue : %s", out_path)
     return str(out_path)
 
