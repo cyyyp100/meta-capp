@@ -32,6 +32,21 @@ def page_cache_dir(pdf_path: str) -> Path:
     return Path(ASSETS_DIR) / _CACHE_SUBDIR / _pdf_hash(pdf_path)
 
 
+def _cache_file(cache_dir: Path, name: str) -> Path:
+    """`cache_dir / name`, qui ne sort jamais de `cache_dir`.
+
+    Le nom d'une page n'est fait que de nombres venus de la requête (page,
+    zoom) : il ne peut contenir ni séparateur ni `..`. La vérification le
+    garantit quel que soit l'appelant, sous la forme que CodeQL reconnaît
+    (py/path-injection) : `normpath`, puis `startswith` sur le dossier.
+    """
+    root = os.path.normpath(cache_dir)
+    path = os.path.normpath(os.path.join(root, name))
+    if not path.startswith(root + os.sep):
+        raise ValueError(f"Fichier de cache hors de son dossier : {name!r}")
+    return Path(path)
+
+
 def render_page(pdf_path: str, page_number: int, zoom: float = 2.5) -> str:
     """Rend la page (1-based) en PNG et renvoie le chemin du fichier.
 
@@ -40,7 +55,7 @@ def render_page(pdf_path: str, page_number: int, zoom: float = 2.5) -> str:
     """
     cache_dir = page_cache_dir(pdf_path)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    out_path = cache_dir / f"page_{page_number:03d}_z{zoom:g}.png"
+    out_path = _cache_file(cache_dir, f"page_{page_number:03d}_z{zoom:g}.png")
     if out_path.exists():
         return str(out_path)
 
@@ -77,10 +92,16 @@ def render_page(pdf_path: str, page_number: int, zoom: float = 2.5) -> str:
     partial = out_path.with_name(f"{out_path.stem}.{uuid.uuid4().hex}.part.png")
     try:
         image.save(str(partial), format="PNG", compress_level=1)
-        os.replace(partial, out_path)
-    except BaseException:
-        partial.unlink(missing_ok=True)
-        raise
+        try:
+            os.replace(partial, out_path)
+        except PermissionError:
+            # Windows ne remplace pas un fichier ouvert : la même page, rendue
+            # au même moment par une autre requête, est déjà en train d'être
+            # servie. Elle est complète (écrite de la même façon) : on la garde.
+            if not out_path.exists():
+                raise
+    finally:
+        partial.unlink(missing_ok=True)  # déjà renommé : sans effet
     logger.debug("Page rendue : %s", out_path)
     return str(out_path)
 

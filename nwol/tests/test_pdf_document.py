@@ -9,6 +9,9 @@ qu'aucun autre test ne s'en aperçoive.
 """
 
 import threading
+from pathlib import Path
+
+import pytest
 
 from pdf_viewer.pdf_document import PdfDocument
 from utils.text import fold_query
@@ -252,6 +255,52 @@ def test_a_page_is_encoded_outside_the_engine_lock(tmp_path, make_pdf, monkeypat
         cache_dir = page_renderer.page_cache_dir(path)
         assert sorted(p.name for p in cache_dir.iterdir()) == ["page_001_z1.png"]
     finally:
+        page_renderer.clear_page_cache(path)
+
+
+def test_a_cache_file_never_leaves_its_folder(tmp_path):
+    """Le nom d'un PNG de page vient de la requête (page, zoom) : quoi qu'on
+    passe, le fichier reste dans le dossier de cache du PDF."""
+    from pdf_viewer.page_renderer import _cache_file
+
+    assert _cache_file(tmp_path, "page_001_z1.png") == tmp_path / "page_001_z1.png"
+    for name in ("../page_001_z1.png", "../../etc/passwd", "/etc/passwd", "."):
+        with pytest.raises(ValueError):
+            _cache_file(tmp_path, name)
+
+
+def test_a_page_already_served_is_kept_when_windows_refuses_to_replace_it(
+    tmp_path, make_pdf, monkeypatch
+):
+    """Deux requêtes rendent la même page au même moment, et la première la
+    sert déjà : Windows refuse de remplacer un fichier ouvert. La seconde garde
+    ce fichier, complet, sans laisser de fichier provisoire. Sans page déjà
+    écrite, l'erreur remonte, et rien ne traîne non plus."""
+    from pdf_viewer import page_renderer
+
+    path = make_pdf(tmp_path / "race.pdf", ["Une page"])
+    cache_dir = page_renderer.page_cache_dir(path)
+    served = b"page servie par l'autre requete"
+
+    def replace_while_served(src, dst):
+        Path(dst).write_bytes(served)
+        raise PermissionError(13, "Accès refusé : fichier ouvert")
+
+    def replace_refused(src, dst):
+        raise PermissionError(13, "Accès refusé")
+
+    try:
+        monkeypatch.setattr(page_renderer.os, "replace", replace_while_served)
+        out = page_renderer.render_page(path, 1, 1.0)
+        assert Path(out).read_bytes() == served
+        assert sorted(p.name for p in cache_dir.iterdir()) == ["page_001_z1.png"]
+
+        monkeypatch.setattr(page_renderer.os, "replace", replace_refused)
+        with pytest.raises(PermissionError):
+            page_renderer.render_page(path, 1, 2.0)
+        assert sorted(p.name for p in cache_dir.iterdir()) == ["page_001_z1.png"]
+    finally:
+        monkeypatch.undo()
         page_renderer.clear_page_cache(path)
 
 
