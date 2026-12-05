@@ -54,9 +54,9 @@ def import_db(content: bytes) -> dict:
     Meta-Capp, ValueError si le fichier n'est pas une sauvegarde exploitable.
     Dans les deux cas, la base en service n'a pas été touchée."""
     if not content or len(content) > MAX_IMPORT_BYTES:
-        raise ValueError("Fichier de sauvegarde vide ou trop volumineux")
+        raise ValueError(t("data.import_size"))
     if not content.startswith(SQLITE_MAGIC):
-        raise ValueError("Ce fichier n'est pas une base SQLite Meta-Capp")
+        raise ValueError(t("data.import_not_sqlite"))
 
     tmp = Path(tempfile.mkdtemp(prefix="nwol_import_")) / "candidate.db"
     tmp.write_bytes(content)
@@ -68,18 +68,18 @@ def import_db(content: bytes) -> dict:
             src.execute("PRAGMA trusted_schema=OFF")
             ok = src.execute("PRAGMA integrity_check").fetchone()[0]
             if ok != "ok":
-                raise ValueError("Sauvegarde corrompue (integrity_check)")
+                raise ValueError(t("data.import_corrupt"))
             has_docs = src.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='documents'"
             ).fetchone()
             if has_docs is None:
-                raise ValueError("Sauvegarde invalide (schéma Meta-Capp absent)")
+                raise ValueError(t("data.import_no_schema"))
             # B1 : refusée AVANT la copie de sécurité et avant toute écriture
             # dans la base en service.
             try:
                 version = read_schema_version(src)
             except ValueError as exc:
-                raise ValueError("Sauvegarde invalide (version de schéma illisible)") from exc
+                raise ValueError(t("data.import_bad_version")) from exc
             if version is not None and version > migrations.TARGET_SCHEMA_VERSION:
                 raise BackupTooNew(t("data.import_too_new"))
 
@@ -106,9 +106,15 @@ def import_db(content: bytes) -> dict:
         shutil.rmtree(tmp.parent, ignore_errors=True)
 
     # La sauvegarde peut venir d'une version antérieure : remonter le schéma.
+    # SANS copie d'avant migration (B2) : le fichier choisi par l'élève est
+    # cette copie, et la copie de sécurité ci-dessus garde la base remplacée.
+    # La faire ici, la base en service déjà écrasée, c'était risquer un échec
+    # au pire moment (base restaurée, ni migrée ni utilisable) ; la faire avant,
+    # un doublon du fichier choisi, qui chasserait une vraie copie d'avant mise
+    # à jour des trois gardées.
     from db.schema import initialize_schema
 
-    initialize_schema()
+    initialize_schema(copy_before_migration=False)
     logger.info("Base restaurée depuis une sauvegarde (backup de sécurité : %s).", safety)
     return {"restored": True, "safety_backup": safety}
 

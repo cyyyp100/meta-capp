@@ -16,8 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   latest release, and leaves the file exactly as it was. Restoring a backup
   made by a newer version is refused the same way, before anything is copied.
 - **A copy of your data before each update that changes its format.** Before
-  migrating your data, Meta-Capp now copies it into a `backups` folder next to
-  it, readable by your user account only, and keeps the three most recent
+  an update migrates your data, Meta-Capp now copies it into a `backups` folder
+  next to it, readable by your user account only, and keeps the three most recent
   copies; *Erase everything* deletes them too. If the copy cannot be made
   (a full disk, for example), the data is not migrated and the app says why.
   The README explains how to put a copy back by hand to go back to an earlier

@@ -157,6 +157,11 @@ STRINGS: dict[str, dict[str, str]] = {
             "Cette sauvegarde vient d'une version plus récente de Meta-Capp. "
             "Mets à jour Meta-Capp pour la restaurer."
         ),
+        "data.import_size": "Fichier de sauvegarde vide ou trop volumineux.",
+        "data.import_not_sqlite": "Ce fichier n'est pas une sauvegarde Meta-Capp.",
+        "data.import_corrupt": "Sauvegarde corrompue : SQLite y trouve des erreurs.",
+        "data.import_no_schema": "Sauvegarde invalide : elle ne contient pas de données Meta-Capp.",
+        "data.import_bad_version": "Sauvegarde invalide : sa version de données est illisible.",
         "library.relink_different_file": (
             "Ce fichier ne correspond pas au document importé : son contenu a changé depuis l'import."
         ),
@@ -376,6 +381,11 @@ STRINGS: dict[str, dict[str, str]] = {
             "This backup comes from a newer version of Meta-Capp. "
             "Update Meta-Capp to restore it."
         ),
+        "data.import_size": "The backup file is empty or too large.",
+        "data.import_not_sqlite": "This file is not a Meta-Capp backup.",
+        "data.import_corrupt": "Corrupted backup: SQLite finds errors in it.",
+        "data.import_no_schema": "Invalid backup: it holds no Meta-Capp data.",
+        "data.import_bad_version": "Invalid backup: its data version cannot be read.",
         "library.relink_different_file": (
             "This file does not match the imported document: its content has changed since the import."
         ),

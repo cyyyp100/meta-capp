@@ -533,8 +533,12 @@ def _claim_or_reopen(timeout: float = 15.0) -> tuple[socket.socket | None, str |
                 answered = True
                 deadline = min(deadline, time.monotonic() + _INSTANCE_FILE_GRACE_S)
             token = _instance_token()
+            # Le nonce se vérifie sur une route qui l'exige SANS toucher la base :
+            # une instance dont la base est refusée (« Mets à jour Meta-Capp »,
+            # server/database_guard.py) répond 503 sur tout le reste de l'API,
+            # et un second lancement doit quand même la rouvrir.
             for candidate in ((token, None) if token else (None,)):
-                if _api_status("/api/preferences", candidate) == 200:
+                if _api_status("/api/health/database", candidate) == 200:
                     return None, candidate
         if time.monotonic() >= deadline:
             break

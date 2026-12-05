@@ -333,3 +333,73 @@ def test_restore_still_accepts_a_backup_of_the_same_version(client):
     assert client.post("/api/data/import", content=backup).status_code == 200
     assert _documents() == ["a.pdf"]
     assert client.get("/api/health/database").json() == {"state": "ok"}
+
+
+# ── Après les relectures du 5 décembre (sécurité, invariants) ────────────────
+
+def test_an_unreadable_version_is_refused_without_writing(data_dir, tmp_path):
+    """`schema_version` qui n'est plus une table d'entiers (une vue, ici) : la
+    base est refusée, l'écran général s'affiche, rien n'est écrit. Avant, le
+    démarrage plantait et la coque n'ouvrait rien."""
+    import db
+    from db.schema import initialize_schema
+
+    initialize_schema()
+    with db.get_connection() as conn:
+        conn.executescript("DROP TABLE schema_version; CREATE VIEW schema_version AS SELECT 'x' AS version;")
+    db.close_connection()
+    content_before = _dump(_copy_of(data_dir / "nwol.db", tmp_path / "avant"))
+
+    with _running_app() as client:
+        assert client.get("/api/health/database").json() == {"state": "unavailable"}
+        res = client.get("/api/library/documents")
+        assert res.status_code == 503 and res.json()["code"] == "db_unavailable"
+    db.close_connection()
+    assert _dump(data_dir / "nwol.db") == content_before
+
+
+def test_the_launch_token_is_still_checked_on_the_database_state(data_dir, monkeypatch):
+    """Base refusée : `/api/health/database` répond toujours, mais derrière le
+    nonce — c'est là qu'un second lancement vérifie celui de l'instance."""
+    from server import security
+
+    _make_newer_database()
+    monkeypatch.setattr(security, "_launch_token", "nonce-de-test")
+    with _running_app() as client:
+        assert client.get("/api/health/database").status_code == 403
+        res = client.get("/api/health/database", headers={security.TOKEN_HEADER: "nonce-de-test"})
+        assert res.status_code == 200 and res.json()["state"] == "too_new"
+        assert client.get("/api/health").status_code == 200  # sonde de démarrage, sans nonce
+
+
+def test_a_refusal_reaches_threads_that_already_hold_a_connection(data_dir):
+    """Un fil qui a déjà sa connexion (file LLM, WebSocket du lecteur) ne passe
+    plus par l'ouverture : le refus doit l'arrêter quand même."""
+    import db
+    from db.schema import initialize_schema
+
+    initialize_schema()
+    opened, refused, done = threading.Event(), threading.Event(), threading.Event()
+    outcome: list[BaseException | None] = []
+
+    def _worker() -> None:
+        db.get_connection()
+        opened.set()
+        refused.wait(5)
+        try:
+            db.get_connection()
+            outcome.append(None)
+        except BaseException as exc:  # noqa: BLE001 - on veut l'exception elle-même
+            outcome.append(exc)
+        finally:
+            db.close_connection()
+            done.set()
+
+    worker = threading.Thread(target=_worker)
+    worker.start()
+    assert opened.wait(5)
+    db.refuse(db.DatabaseTooNew(_target() + 1, _target()))
+    refused.set()
+    assert done.wait(5)
+    worker.join()
+    assert len(outcome) == 1 and isinstance(outcome[0], db.DatabaseTooNew)

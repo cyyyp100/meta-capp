@@ -1,7 +1,7 @@
 # db/schema.py — Création des tables SQLite
 import logging
 import db
-from db import DatabaseTooNew, get_connection, migrations, refuse
+from db import DatabaseTooNew, DatabaseUnavailable, get_connection, migrations, refuse
 from db.backups import DatabaseBackupFailed, backup_before_migration
 from db.migrations import run_migrations
 from db.version import read_schema_version
@@ -329,25 +329,35 @@ CREATE INDEX IF NOT EXISTS idx_bm_discussion ON brainstorm_messages(discussion_i
 """
 
 
-def initialize_schema() -> None:
+def initialize_schema(*, copy_before_migration: bool = True) -> None:
     """Crée ou met à jour le schéma de la base.
 
     Une base plus récente que l'application n'est jamais modifiée (B1) :
     `get_connection` la refuse sans l'ouvrir en écriture, et la version est
     relue ici, avant toute écriture, pour le cas où cette lecture seule n'a pas
     abouti. La base est alors refusée pour tout le processus, et l'exception
-    remonte au lifespan, qui démarre le serveur sans elle.
+    remonte au lifespan, qui démarre le serveur sans elle. Une version
+    illisible (`schema_version` qui n'est pas une table d'entiers) est refusée
+    de la même façon : on ne migre pas ce qu'on ne sait pas lire.
 
     Une base à migrer est d'abord copiée (B2, `db/backups.py`). Si la copie
-    échoue, pas de migration : la base est refusée de la même façon."""
+    échoue, pas de migration : la base est refusée de la même façon.
+    `copy_before_migration=False` : seulement pour la restauration d'une
+    sauvegarde (`services/data_export.import_db`), où le fichier choisi par
+    l'élève EST la copie d'avant migration."""
     conn = get_connection()
-    current = read_schema_version(conn)
+    try:
+        current = read_schema_version(conn)
+    except ValueError as exc:
+        reason = DatabaseUnavailable(str(exc))
+        refuse(reason)
+        raise reason from exc
     target = migrations.TARGET_SCHEMA_VERSION
     if current is not None and current > target:
         reason = DatabaseTooNew(current, target)
         refuse(reason)
         raise reason
-    if _needs_backup(conn, current, target):
+    if copy_before_migration and _needs_backup(conn, current, target):
         try:
             backup_before_migration(conn, current or 1)
         except DatabaseBackupFailed as reason:

@@ -28,6 +28,11 @@ _refused: dict[str, DatabaseUnavailable] = {}
 
 
 def get_connection() -> sqlite3.Connection:
+    # Un refus vaut aussi pour les fils qui tiennent déjà une connexion : relu à
+    # chaque appel (une lecture de dictionnaire), pas seulement à l'ouverture.
+    reason = _refused.get(DB_PATH)
+    if reason is not None:
+        raise reason.fresh()
     conn: sqlite3.Connection | None = getattr(_local, "conn", None)
     if conn is None:
         # AVANT d'ouvrir en écriture : une base trop récente ne doit pas même
