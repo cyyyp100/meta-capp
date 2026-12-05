@@ -95,7 +95,10 @@ test.describe("Coque de l'application", () => {
   }) => {
     // Le défaut central de l'audit : 87 boutons sans aucun état de focus. Ce test
     // vérifie que la tabulation atteint bien la navigation et qu'un anneau de
-    // focus est effectivement peint.
+    // focus est effectivement peint. L'application ne se monte qu'une fois
+    // l'état de la base lu (features/shell/DatabaseGate, une requête locale) :
+    // on attend la coque, sinon la tabulation part avant qu'elle n'existe.
+    await expect(page.getByRole("navigation")).toBeVisible();
     await page.keyboard.press("Tab");
     const focused = page.locator(":focus-visible");
     await expect(focused).toBeVisible();
