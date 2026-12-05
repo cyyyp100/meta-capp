@@ -14,7 +14,7 @@ from pathlib import Path
 
 import db
 from config.settings import ASSETS_DIR, LOG_FILE
-from db import migrations
+from db import backups, migrations
 from db.version import read_schema_version
 from i18n import t
 
@@ -145,6 +145,9 @@ def purge_all_data() -> dict:
     # sur le disque et pas seulement aux yeux de SQLite.
     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     _discard_safety_backups()
+    # Les copies prises avant chaque montée de version (db/backups.py) : des
+    # doubles complets des données, comme la copie de sécurité ci-dessus.
+    backups.discard_all()
 
     shutil.rmtree(ASSETS_DIR, ignore_errors=True)
     # Copies des documents envoyés depuis le navigateur : des données de

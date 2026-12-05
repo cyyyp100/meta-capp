@@ -149,6 +149,10 @@ STRINGS: dict[str, dict[str, str]] = {
             "Tes données ont été enregistrées par une version plus récente de Meta-Capp. "
             "Mets à jour Meta-Capp pour les retrouver : cette version n'y touche pas."
         ),
+        "db.backup_failed": (
+            "Meta-Capp n'a pas pu copier tes données avant de les mettre à jour : rien n'a été modifié. "
+            "Libère de la place sur le disque, puis relance Meta-Capp."
+        ),
         "data.import_too_new": (
             "Cette sauvegarde vient d'une version plus récente de Meta-Capp. "
             "Mets à jour Meta-Capp pour la restaurer."
@@ -363,6 +367,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "db.too_new": (
             "Your data was saved by a newer version of Meta-Capp. "
             "Update Meta-Capp to get it back: this version leaves it untouched."
+        ),
+        "db.backup_failed": (
+            "Meta-Capp could not copy your data before updating it: nothing was changed. "
+            "Free up some disk space, then restart Meta-Capp."
         ),
         "data.import_too_new": (
             "This backup comes from a newer version of Meta-Capp. "

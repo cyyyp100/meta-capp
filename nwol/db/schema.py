@@ -1,6 +1,8 @@
 # db/schema.py — Création des tables SQLite
 import logging
+import db
 from db import DatabaseTooNew, get_connection, migrations, refuse
+from db.backups import DatabaseBackupFailed, backup_before_migration
 from db.migrations import run_migrations
 from db.version import read_schema_version
 
@@ -334,13 +336,23 @@ def initialize_schema() -> None:
     `get_connection` la refuse sans l'ouvrir en écriture, et la version est
     relue ici, avant toute écriture, pour le cas où cette lecture seule n'a pas
     abouti. La base est alors refusée pour tout le processus, et l'exception
-    remonte au lifespan, qui démarre le serveur sans elle."""
+    remonte au lifespan, qui démarre le serveur sans elle.
+
+    Une base à migrer est d'abord copiée (B2, `db/backups.py`). Si la copie
+    échoue, pas de migration : la base est refusée de la même façon."""
     conn = get_connection()
     current = read_schema_version(conn)
-    if current is not None and current > migrations.TARGET_SCHEMA_VERSION:
-        reason = DatabaseTooNew(current, migrations.TARGET_SCHEMA_VERSION)
+    target = migrations.TARGET_SCHEMA_VERSION
+    if current is not None and current > target:
+        reason = DatabaseTooNew(current, target)
         refuse(reason)
         raise reason
+    if _needs_backup(conn, current, target):
+        try:
+            backup_before_migration(conn, current or 1)
+        except DatabaseBackupFailed as reason:
+            refuse(reason)
+            raise
     with conn:
         conn.executescript(SCHEMA_SQL)
         run_migrations(conn)
@@ -350,6 +362,17 @@ def initialize_schema() -> None:
     from db.lang_db import seed_session_types
     seed_session_types()
     logger.info("Schéma SQLite initialisé.")
+
+
+def _needs_backup(conn, current: int | None, target: int) -> bool:
+    """Une base qui existe déjà et va être migrée. Une base neuve n'a rien à
+    perdre, une base à jour ne va pas changer de forme."""
+    if db.DB_PATH == ":memory:":
+        return False
+    if current is not None:
+        return current < target
+    # Sans version : neuve (aucune table), ou d'avant le versionnage du schéma.
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone() is not None
 
 
 def _ensure_default_user(conn) -> None:

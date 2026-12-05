@@ -53,6 +53,11 @@ describe("DatabaseGate", () => {
     expect(download).toHaveAttribute("href", RELEASES);
     expect(download).toHaveAttribute("target", "_blank");
     expect(screen.getByText(/données en version 48.*jusqu'à la version 47/)).toBeInTheDocument();
+    // Revenir exprès à une version plus ancienne : la FAQ, dans la langue de l'interface.
+    expect(screen.getByRole("link", { name: /Comment faire/ })).toHaveAttribute(
+      "href",
+      "https://github.com/cyyyp100/meta-capp/blob/main/README.fr.md#revenir-à-une-version-précédente",
+    );
   });
 
   it("parle anglais si l'interface est en anglais", async () => {
@@ -63,6 +68,21 @@ describe("DatabaseGate", () => {
     renderGate();
     expect(await screen.findByRole("heading", { name: "Update Meta-Capp" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Download the latest version/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /How to do it/ })).toHaveAttribute(
+      "href",
+      "https://github.com/cyyyp100/meta-capp#going-back-to-an-earlier-version",
+    );
+  });
+
+  it("dit qu'une copie impossible a empêché la mise à jour des données, sans rien toucher", async () => {
+    vi.spyOn(api, "databaseState").mockResolvedValue({ state: "backup_failed" });
+    renderGate();
+    expect(
+      await screen.findByRole("heading", { name: "Meta-Capp n'a pas pu mettre tes données à l'abri" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/rien n'a été modifié/)).toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.queryByText("application")).not.toBeInTheDocument();
   });
 
   it("dit que rien n'a été touché pour un refus d'une autre nature", async () => {

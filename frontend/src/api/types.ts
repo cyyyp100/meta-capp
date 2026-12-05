@@ -49,10 +49,12 @@ export interface Health {
 }
 
 /** La base sert-elle (`GET /api/health/database`) ? Sinon, pourquoi : écrite
- *  par une version plus récente de Meta-Capp (`too_new`, B1). */
+ *  par une version plus récente de Meta-Capp (`too_new`, B1), ou impossible à
+ *  copier avant sa migration (`backup_failed`, B2). */
 export type DatabaseState =
   | { state: "ok" }
   | { state: "too_new"; found: number; supported: number; download_url: string }
+  | { state: "backup_failed" }
   | { state: "unavailable" };
 
 export interface DocumentSummary {

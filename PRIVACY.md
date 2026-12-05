@@ -1,6 +1,6 @@
 # Privacy policy — Meta-Capp (local edition)
 
-*Last updated: 26 October 2026.* — [Version française plus bas](#politique-de-confidentialité--meta-capp-édition-locale)
+*Last updated: 5 December 2026.* — [Version française plus bas](#politique-de-confidentialité--meta-capp-édition-locale)
 
 ## The principle: your data never leaves your computer
 
@@ -45,11 +45,15 @@ under Ollama's terms.
   Data ▸ « Export my data »). The file is a standard SQLite database, readable
   by any tool.
 - **Erasure**: « Erase everything » deletes the profile, questions, flashcards,
-  imported documents, logs and the safety copy made during a restore
-  (irreversible, confirmation required). Deleting the data folder above erases
-  everything. Nothing remains anywhere else.
+  imported documents, logs, the safety copy made during a restore and the
+  copies made before updates (irreversible, confirmation required). Deleting
+  the data folder above erases everything. Nothing remains anywhere else.
 - **Restore**: restoring a backup keeps a copy of your current data, just in
   case; only the most recent one is kept, and « Erase everything » deletes it.
+- **Updates**: before an update changes how your data is stored, the
+  application copies it into the `backups` subfolder of the data folder,
+  readable by your user account only. The three most recent copies are kept,
+  and « Erase everything » deletes them. They never leave your computer.
 
 ## Technical logs
 
@@ -73,7 +77,7 @@ https://github.com/cyyyp100/meta-capp/issues.
 
 # Politique de confidentialité — Meta-Capp (édition locale)
 
-*Dernière mise à jour : 26 octobre 2026.*
+*Dernière mise à jour : 5 décembre 2026.*
 
 ## Le principe : vos données ne quittent pas votre machine
 
@@ -121,12 +125,18 @@ Meta-Capp, selon les conditions d'Ollama.
   (Réglages ▸ Données ▸ « Exporter mes données »). Le fichier est une base
   SQLite standard, lisible par n'importe quel outil.
 - **Effacement** : « Tout effacer » supprime profil, questions, flashcards,
-  documents importés, journaux et la copie de sécurité créée lors d'une
-  restauration (action irréversible, confirmation exigée). Supprimer le dossier
-  de données ci-dessus efface la totalité. Rien ne subsiste ailleurs.
+  documents importés, journaux, la copie de sécurité créée lors d'une
+  restauration et les copies faites avant les mises à jour (action
+  irréversible, confirmation exigée). Supprimer le dossier de données ci-dessus
+  efface la totalité. Rien ne subsiste ailleurs.
 - **Restauration** : restaurer une sauvegarde garde une copie de vos données du
   moment, au cas où ; seule la plus récente est conservée, et « Tout effacer »
   la supprime.
+- **Mises à jour** : avant qu'une mise à jour ne change la façon dont vos
+  données sont rangées, l'application les copie dans le sous-dossier `backups`
+  du dossier de données, lisible par votre seul compte utilisateur. Les trois
+  copies les plus récentes sont conservées, et « Tout effacer » les supprime.
+  Elles ne quittent jamais votre ordinateur.
 
 ## Journaux techniques
 

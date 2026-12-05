@@ -26,4 +26,7 @@ def database_state() -> dict:
     reason = db.refusal()
     if reason is None:
         return {"state": "ok"}
-    return {**reason.describe(), "download_url": RELEASES_PAGE}
+    state = reason.describe()
+    if isinstance(reason, db.DatabaseTooNew):
+        state["download_url"] = RELEASES_PAGE
+    return state

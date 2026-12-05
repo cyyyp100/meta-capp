@@ -586,14 +586,37 @@ Everything Meta-Capp knows about you sits in one SQLite file on your own disk �
 - **Portability**: export everything in one click (Settings ▸ Data ▸ *Export my data*) — it is a
   standard SQLite file you can open yourself.
 - **Erasure**: an *Erase everything* button wipes profile, questions, flashcards,
-  documents, logs and the safety copy kept when a backup is restored. Deleting the
-  application data folder removes the rest. Nothing survives anywhere else.
+  documents, logs, the safety copy kept when a backup is restored and the copies made
+  before updates. Deleting the application data folder removes the rest. Nothing
+  survives anywhere else.
 - **Logs** stay on your disk until you export them (*Report a problem*). They hold
   file names and error traces, never the text of your documents; your home folder
   shows as `~`. Read them before attaching them to a public issue.
 
 The full privacy policy is in [PRIVACY.md](PRIVACY.md), also linked from
 Settings ▸ Help ▸ About, next to the third-party licenses.
+
+### Going back to an earlier version
+
+Before each update that changes how your data is stored, Meta-Capp copies your data
+into the `backups` folder of the data folder above, and keeps the three most recent
+copies. Each copy is named after its date and the data version it holds, for example
+`nwol-20261205-153012-v47.db`. Nothing restores them automatically.
+
+An older version of Meta-Capp never touches data saved by a newer one: it shows
+*Update Meta-Capp* instead. To use an older version on purpose, with your data from
+before the update:
+
+1. Quit Meta-Capp.
+2. In the data folder, move `nwol.db` to another folder to keep it, along with
+   `nwol.db-wal` and `nwol.db-shm` if they are there. Do not delete them: they hold
+   everything you did since the update.
+3. Copy the backup you want from `backups` into the data folder, and rename the copy
+   `nwol.db`.
+4. Start the older version.
+
+What you did after the update stays in the files you moved aside: to get it back, put
+them back and install the latest version.
 
 ---
 

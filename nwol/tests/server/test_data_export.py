@@ -185,3 +185,24 @@ def test_export_logs(client, tmp_path, monkeypatch):
     res = client.get("/api/data/export-logs")
     assert res.status_code == 200
     assert res.content[:2] == b"PK"  # zip
+
+
+def test_purge_removes_the_copies_made_before_migrations(client):
+    """« Tout effacer » : chaque copie d'avant migration (db/backups.py), et
+    rien d'autre — le dossier n'est retiré que s'il est vide."""
+    from pathlib import Path
+
+    import db
+
+    folder = Path(db.DB_PATH).parent / "backups"
+    folder.mkdir()
+    for name in ("nwol-20251201-120000-v46.db", "nwol-20251201-120000-v46.db.partial"):
+        (folder / name).write_bytes(b"copie")
+    assert client.post("/api/data/purge", json={"confirm": "EFFACER"}).status_code == 200
+    assert not folder.exists()
+
+    folder.mkdir()
+    (folder / "nwol-20251201-120000-v46.db").write_bytes(b"copie")
+    (folder / "a-moi.txt").write_bytes(b"pas une copie")
+    assert client.post("/api/data/purge", json={"confirm": "EFFACER"}).status_code == 200
+    assert [p.name for p in folder.iterdir()] == ["a-moi.txt"]
