@@ -166,6 +166,95 @@ def test_concurrent_access_is_serialised(tmp_path, make_pdf):
     page_renderer.clear_page_cache(path)
 
 
+def test_page_sizes_are_read_without_loading_the_pages(tmp_path, monkeypatch):
+    """Les tailles viennent du dictionnaire de chaque page, pas de la page chargée.
+
+    Charger une page analyse tout son flux de contenu : sur un livre de 615
+    pages, `page_sizes` tenait le verrou moteur 1,8 s, à chaque ouverture du
+    lecteur et à chaque marque-page posé, et aucune image ne se rendait pendant
+    ce temps. Les valeurs, elles, ne changent pas : formats mêlés et page
+    pivotée donnent ce que la page chargée annonce (largeur et hauteur
+    échangées par la rotation)."""
+    import pypdfium2 as pdfium
+    from reportlab.pdfgen import canvas
+
+    path = str(tmp_path / "formats.pdf")
+    pdf = canvas.Canvas(path)
+    for size, rotation in (((595, 842), 0), ((842, 595), 0), ((612, 792), 90), ((500, 700), 0)):
+        pdf.setPageSize(size)
+        pdf.setPageRotation(rotation)
+        pdf.drawString(72, 72, "Texte")
+        pdf.showPage()
+    pdf.save()
+
+    raw = pdfium.PdfDocument(path)
+    try:
+        expected = []
+        for index in range(len(raw)):
+            page = raw[index]
+            expected.append(tuple(float(v) for v in page.get_size()))
+            if index == 2:
+                # reportlab pose une MediaBox couchée (792 × 612) tournée de
+                # 90° : la page s'affiche debout, et c'est cette taille-là
+                # que le lecteur doit recevoir.
+                assert tuple(page.get_mediabox()) == (0.0, 0.0, 792.0, 612.0)
+                assert page.get_rotation() == 90
+            page.close()
+    finally:
+        raw.close()
+    assert expected[2] == (612.0, 792.0)
+
+    def no_page_load(*_args, **_kwargs):
+        raise AssertionError("page_sizes ne doit charger aucune page")
+
+    monkeypatch.setattr(pdfium.PdfDocument, "get_page", no_page_load)
+    with PdfDocument(path) as doc:
+        assert doc.page_sizes() == expected
+
+
+def test_a_page_is_encoded_outside_the_engine_lock(tmp_path, make_pdf, monkeypatch):
+    """Le rendu tient le verrou moteur, pas l'encodage PNG qui le suit.
+
+    L'encodage est l'essentiel du coût d'une page : tenu sous le verrou, il
+    faisait attendre toutes les autres requêtes du lecteur (pages, mots,
+    texte), page après page. Il ne touche plus à PDFium, et le fichier n'est
+    visible qu'une fois complet (écrit à côté, puis renommé)."""
+    from PIL import Image
+
+    from pdf_viewer import page_renderer
+    from pdf_viewer.engine import PDFIUM_LOCK
+
+    path = make_pdf(tmp_path / "encode.pdf", ["Une page"])
+    lock_free_while_encoding: list[bool] = []
+    real_save = Image.Image.save
+
+    def probing_save(self, fp, *args, **kwargs):
+        def probe() -> None:
+            # Un AUTRE thread doit pouvoir entrer dans PDFium pendant l'encodage.
+            free = PDFIUM_LOCK.acquire(blocking=False)
+            if free:
+                PDFIUM_LOCK.release()
+            lock_free_while_encoding.append(free)
+
+        thread = threading.Thread(target=probe)
+        thread.start()
+        thread.join()
+        return real_save(self, fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "save", probing_save)
+    try:
+        out = page_renderer.render_page(path, 1, 1.0)
+        assert lock_free_while_encoding == [True]
+        with Image.open(out) as image:
+            image.load()  # un PNG tronqué lèverait ici
+            width, height = image.size
+            assert abs(width - 595) <= 1 and abs(height - 842) <= 1  # A4 au zoom 1
+        cache_dir = page_renderer.page_cache_dir(path)
+        assert sorted(p.name for p in cache_dir.iterdir()) == ["page_001_z1.png"]
+    finally:
+        page_renderer.clear_page_cache(path)
+
+
 def test_empty_page_degrades_silently(tmp_path, make_pdf):
     """Un PDF sans couche texte (scanné) : vide partout, jamais une exception."""
     path = make_pdf(tmp_path / "blank.pdf", [""])

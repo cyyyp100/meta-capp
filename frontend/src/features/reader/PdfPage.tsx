@@ -64,6 +64,10 @@ interface Props {
   heightPts: number;
   /** Résolution de l'image demandée au serveur (palier, cf. Reader). */
   renderZoom: number;
+  /** Page à l'écran ou tout près (cf. Reader, `nearPages`) : elle seule porte
+   *  son image et son calque de texte. Ailleurs, la feuille vide garde sa
+   *  taille, et le défilement sa longueur. */
+  near: boolean;
   contentHash: string | null;
   dimmed: boolean;
   /** Page quittée à la dernière séance : ruban sur le bord droit (sans marque-page seulement). */
@@ -117,6 +121,7 @@ export const PdfPage = memo(function PdfPage({
   widthPts: w,
   heightPts: h,
   renderZoom,
+  near,
   contentHash,
   dimmed,
   lastPosition,
@@ -170,12 +175,17 @@ export const PdfPage = memo(function PdfPage({
   // pas chargée ET décodée : changer `src` directement vidait la page le temps
   // du chargement, un flash blanc à chaque palier de zoom.
   const [shown, setShown] = useState(src);
-  // Seule une page déjà chargée précharge : une page encore hors de vue garde
-  // son chargement paresseux (`loading="lazy"`), elle prend la nouvelle adresse.
+  // Seule une page dont l'image est chargée précharge la nouvelle résolution.
+  // Les autres prennent directement la nouvelle adresse, et une page éloignée
+  // de la vue ne la chargera qu'en s'approchant.
   const loadedRef = useRef(false);
+  // Page éloignée : son image est démontée, plus rien n'est affiché.
+  useEffect(() => {
+    if (!near) loadedRef.current = false;
+  }, [near]);
   useEffect(() => {
     if (src === shown) return;
-    if (!loadedRef.current) {
+    if (!near || !loadedRef.current) {
       setShown(src);
       return;
     }
@@ -193,9 +203,10 @@ export const PdfPage = memo(function PdfPage({
     return () => {
       cancelled = true;
     };
-    // `shown` n'est pas une dépendance : seule une nouvelle adresse déclenche.
+    // `shown` n'est pas une dépendance : seule une nouvelle adresse déclenche
+    // (ou la page qui s'éloigne, dont le préchargement devient inutile).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [src]);
+  }, [src, near]);
 
   return (
     <div
@@ -241,25 +252,31 @@ export const PdfPage = memo(function PdfPage({
         transition: "opacity 0.2s",
       }}
     >
-      <img
-        src={shown}
-        alt={`Page ${page}`}
-        loading="lazy"
-        decoding="async"
-        draggable={false}
-        onLoad={() => {
-          loadedRef.current = true;
-        }}
-        style={{
-          width: "100%",
-          height: "100%",
-          display: "block",
-          // L'image ne doit jamais capter le drag de sélection (WebKit/pywebview).
-          pointerEvents: "none",
-          userSelect: "none",
-          WebkitUserSelect: "none",
-        }}
-      />
+      {/* Pas de `loading="lazy"` : WebKit (pywebview sous macOS et Linux)
+          l'ignore dans un conteneur qui défile, et demandait à l'ouverture les
+          images de TOUTES les pages — 615 pour un manuel, servies une à une,
+          la page à l'écran derrière celles qui la précèdent. C'est `near` qui
+          décide. */}
+      {near ? (
+        <img
+          src={shown}
+          alt={`Page ${page}`}
+          decoding="async"
+          draggable={false}
+          onLoad={() => {
+            loadedRef.current = true;
+          }}
+          style={{
+            width: "100%",
+            height: "100%",
+            display: "block",
+            // L'image ne doit jamais capter le drag de sélection (WebKit/pywebview).
+            pointerEvents: "none",
+            userSelect: "none",
+            WebkitUserSelect: "none",
+          }}
+        />
+      ) : null}
       {/* Dernière position : ruban sur le bord droit de la page quittée la dernière fois. */}
       {lastPosition ? (
         <div
@@ -397,8 +414,10 @@ export const PdfPage = memo(function PdfPage({
           ))}
         </svg>
       ) : null}
-      {/* Calque de texte transparent : sélection native par-dessus l'image. */}
-      {words ? <PageTextLayer words={words} scale={scale} hidden={hidden} /> : null}
+      {/* Calque de texte transparent : sélection native par-dessus l'image.
+          Près de la vue seulement : un calque compte un millier de spans, et
+          ceux de toutes les pages lues restaient dans le DOM. */}
+      {words && near ? <PageTextLayer words={words} scale={scale} hidden={hidden} /> : null}
       {/* Surlignages mémorisés : tracés selon leur style (surligné, souligné,
           barré, encadré), à la couleur de leur étiquette. Un clic sur la ligne
           l'édite (cf. `highlightAt`) ; ses rects pleins (`data-hl`) servent

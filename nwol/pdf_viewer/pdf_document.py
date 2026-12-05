@@ -172,15 +172,18 @@ class PdfDocument:
 
         Sert au lecteur scroll libre pour calculer la mise en page complète
         avant que les images soient rendues.
+
+        Lues SANS charger les pages (`get_page_size`, soit
+        FPDF_GetPageSizeByIndexF : le dictionnaire de la page seul, rotation
+        comprise). Charger une page analyse tout son flux de contenu : 1,8 s
+        contre 15 ms sur un livre de 615 pages, sous le verrou moteur, à chaque
+        ouverture du lecteur et à chaque marque-page posé. Pendant ce temps,
+        aucune page ne se rendait.
         """
         doc = self._require_open()
         sizes: list[tuple[float, float]] = []
         for index in range(len(doc)):
-            page = doc[index]
-            try:
-                width, height = page.get_size()
-            finally:
-                page.close()
+            width, height = doc.get_page_size(index)
             sizes.append((float(width) or 595.0, float(height) or 842.0))
         return sizes
 

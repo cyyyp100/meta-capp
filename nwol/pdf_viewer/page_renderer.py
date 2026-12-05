@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
+import uuid
 from pathlib import Path
 
 from config.settings import ASSETS_DIR
@@ -45,7 +47,9 @@ def render_page(pdf_path: str, page_number: int, zoom: float = 2.5) -> str:
     import pypdfium2 as pdfium
 
     # PDFium n'est pas thread-safe et le lecteur demande plusieurs pages en
-    # parallèle : tout passe par le verrou moteur (voir pdf_viewer/engine.py).
+    # parallèle : le RENDU passe par le verrou moteur (voir pdf_viewer/engine.py).
+    # L'image en sort copiée (`convert`), indépendante du bitmap de PDFium, qui
+    # est refermé sous le verrou lui aussi.
     with PDFIUM_LOCK:
         doc = pdfium.PdfDocument(pdf_path)
         try:
@@ -54,11 +58,29 @@ def render_page(pdf_path: str, page_number: int, zoom: float = 2.5) -> str:
             page = doc[page_number - 1]
             try:
                 bitmap = page.render(scale=zoom)
-                bitmap.to_pil().convert("RGB").save(str(out_path))
+                try:
+                    image = bitmap.to_pil().convert("RGB")
+                finally:
+                    bitmap.close()
             finally:
                 page.close()
         finally:
             doc.close()
+    # L'encodage PNG se fait HORS du verrou. C'est l'essentiel du coût d'une
+    # page (13 ms contre 2 ms de rendu, mesurés sur un livre de 615 pages), et
+    # Pillow relâche le GIL pendant la compression : des pages demandées ensemble
+    # s'encodent en parallèle au lieu d'attendre leur tour. Niveau 1 : 30 % plus
+    # rapide que le défaut, pour des fichiers 20 % plus gros, servis en local et
+    # purgés en fin de séance. Le fichier est écrit à côté puis renommé : une
+    # requête concurrente sur la même page ne sert jamais un PNG à moitié écrit.
+    # Le nom provisoire suit le motif `page_*.png`, que les purges balaient.
+    partial = out_path.with_name(f"{out_path.stem}.{uuid.uuid4().hex}.part.png")
+    try:
+        image.save(str(partial), format="PNG", compress_level=1)
+        os.replace(partial, out_path)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
     logger.debug("Page rendue : %s", out_path)
     return str(out_path)
 

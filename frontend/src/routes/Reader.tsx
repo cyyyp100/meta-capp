@@ -72,6 +72,13 @@ const COLUMN_PAD_TOP = 70;
 // Ouverture sur le marque-page : la position est tenue au plus ce temps, ou
 // jusqu'au premier geste (cf. l'effet d'ouverture).
 const OPEN_HOLD_MS = 2000;
+// Pages « proches » (cf. `nearPages`) : à l'écran, ou à moins d'un écran et
+// demi au-dessus ou au-dessous. Assez d'avance pour que la page suivante soit
+// rendue avant qu'on l'atteigne ; sur les côtés, une largeur entière, pour
+// qu'un PDF poussé de côté (`panX`) garde ses images.
+const NEAR_MARGIN = "150% 100%";
+// Les mots d'une page ne sont demandés qu'une fois le défilement posé sur elle.
+const WORDS_SETTLE_MS = 200;
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
@@ -233,6 +240,12 @@ export function Reader() {
 
   // Calque de texte transparent (sélection native).
   const [wordsByPage, setWordsByPage] = useState<Record<number, PageWord[]>>({});
+  // Pages dont les mots sont arrivés ou en route : une page n'est demandée
+  // qu'une fois (rien n'efface `wordsByPage`), sauf échec.
+  const wordsRequestedRef = useRef<Set<number>>(new Set());
+  // Pages proches de la vue (NEAR_MARGIN) : elles seules ont leur image et leur
+  // calque de texte (PdfPage, `near`).
+  const [nearPages, setNearPages] = useState<ReadonlySet<number>>(() => new Set());
   // Citations de Clikoda sur pages reconstruites (marquées par recherche pliée).
   const [quoteMarksByPage, setQuoteMarksByPage] = useState<Record<number, TextMark[]>>({});
   const [selection, setSelection] = useState<
@@ -1125,6 +1138,41 @@ export function Reader() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data?.page_count, isCode]);
 
+  // Pages proches de la vue, celles qui portent une image (cf. NEAR_MARGIN).
+  //
+  // Chaque page portait la sienne en `loading="lazy"`, que WebKit — le moteur
+  // de pywebview sous macOS et Linux — ignore dans un conteneur qui défile : à
+  // l'ouverture d'un manuel de 615 pages, il en demandait les 615 d'un coup.
+  // Le serveur les rend une à une (PDFium, cf. pdf_viewer/engine.py) : la page
+  // à l'écran attendait derrière toutes celles qui la précèdent, jusqu'à une
+  // vingtaine de secondes, et les mots, les annotations et le marque-page
+  // attendaient derrière les images. Ici, une page s'approche : elle charge ;
+  // elle s'éloigne : son image est démontée, la mémoire rendue. Un PDF lu
+  // d'un bout à l'autre ne garde que quelques images à la fois.
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root || !data || isCode) return;
+    const near = new Set<number>();
+    const obs = new IntersectionObserver(
+      (entries) => {
+        let changed = false;
+        for (const e of entries) {
+          const p = Number((e.target as HTMLElement).dataset.page);
+          if (e.isIntersecting === near.has(p)) continue;
+          if (e.isIntersecting) near.add(p);
+          else near.delete(p);
+          changed = true;
+        }
+        if (changed) setNearPages(new Set(near));
+      },
+      { root, rootMargin: NEAR_MARGIN },
+    );
+    root.querySelectorAll("[data-page]").forEach((el) => obs.observe(el));
+    return () => obs.disconnect();
+    // Mêmes déclencheurs que l'observer de la page dominante, juste au-dessus.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data?.page_count, isCode]);
+
   // Démarre une session de lecture à l'ouverture du document.
   //
   // Sauf en démonstration : c'est LA ligne qui, sinon, créerait une
@@ -1151,20 +1199,28 @@ export function Reader() {
     };
   }, [id, demo]);
 
-  // Charge les mots (calque de texte) de la page dominante et de ses voisines.
+  // Charge les mots (calque de texte) de la page dominante et de ses voisines,
+  // une fois le défilement posé (WORDS_SETTLE_MS) : pendant un défilement
+  // rapide, la page dominante change à chaque écran, et chacune demandait ses
+  // mots pour rien — au même verrou PDFium que les images qu'on attend.
   // Inutile en lecture reconstruite : le texte y est nativement sélectionnable.
   useEffect(() => {
     if (!data || isCode) return;
-    const pages = [currentPage - 1, currentPage, currentPage + 1].filter(
-      (p) => p >= 1 && p <= data.page_count,
-    );
-    for (const p of pages) {
-      if (wordsByPage[p]) continue;
-      api
-        .pageWords(id, p)
-        .then(({ words }) => setWordsByPage((prev) => (prev[p] ? prev : { ...prev, [p]: words })))
-        .catch(() => {});
-    }
+    const timer = window.setTimeout(() => {
+      const pages = [currentPage - 1, currentPage, currentPage + 1].filter(
+        (p) => p >= 1 && p <= data.page_count,
+      );
+      const requested = wordsRequestedRef.current;
+      for (const p of pages) {
+        if (requested.has(p)) continue;
+        requested.add(p);
+        api
+          .pageWords(id, p)
+          .then(({ words }) => setWordsByPage((prev) => (prev[p] ? prev : { ...prev, [p]: words })))
+          .catch(() => requested.delete(p)); // redemandée au prochain passage
+      }
+    }, WORDS_SETTLE_MS);
+    return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentPage, data?.page_count, isCode]);
 
@@ -1725,6 +1781,7 @@ export function Reader() {
                   widthPts={w}
                   heightPts={h}
                   renderZoom={renderZoom}
+                  near={nearPages.has(n)}
                   contentHash={data.content_hash}
                   // Sous une question bloquante, seules les pages qu'on ne peut pas
                   // encore atteindre sont atténuées : celles du dessus se relisent.
