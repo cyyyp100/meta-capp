@@ -78,7 +78,8 @@ def import_db(content: bytes) -> dict:
             # dans la base en service.
             try:
                 version = read_schema_version(src)
-            except ValueError as exc:
+            except (ValueError, sqlite3.Error) as exc:
+                # Une vue, un texte, une table sans colonne `version`…
                 raise ValueError(t("data.import_bad_version")) from exc
             if version is not None and version > migrations.TARGET_SCHEMA_VERSION:
                 raise BackupTooNew(t("data.import_too_new"))

@@ -273,6 +273,25 @@ def test_an_instance_whose_database_is_refused_is_still_reopened(monkeypatch, tm
     assert shell._claim_or_reopen() == (None, NONCE)
 
 
+def test_an_instance_from_before_the_database_state_route_is_reopened(monkeypatch, tmp_path):
+    """Une mise à jour lancée pendant que l'ancienne version (≤ 0.2.7) tient
+    encore le port : `/api/health/database` n'existe pas chez elle (404). Le
+    nonce se vérifie alors sur `/api/preferences`, comme avant."""
+    monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
+    shell._write_instance(NONCE)
+    monkeypatch.setattr(shell, "_claim_port", lambda: None)
+
+    def api_status(path, token):
+        if path == "/api/health":
+            return 200
+        if token != NONCE:
+            return 403
+        return 404 if path == "/api/health/database" else 200
+
+    monkeypatch.setattr(shell, "_api_status", api_status)
+    assert shell._claim_or_reopen() == (None, NONCE)
+
+
 def test_an_instance_still_starting_is_waited_for(monkeypatch, tmp_path):
     """Double-clic impatient : la première instance ne répond pas encore, puis
     répond et écrit son fichier — on la rouvre au lieu d'échouer."""

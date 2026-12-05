@@ -1,5 +1,7 @@
 # db/schema.py — Création des tables SQLite
 import logging
+import sqlite3
+
 import db
 from db import DatabaseTooNew, DatabaseUnavailable, get_connection, migrations, refuse
 from db.backups import DatabaseBackupFailed, backup_before_migration
@@ -337,7 +339,8 @@ def initialize_schema(*, copy_before_migration: bool = True) -> None:
     relue ici, avant toute écriture, pour le cas où cette lecture seule n'a pas
     abouti. La base est alors refusée pour tout le processus, et l'exception
     remonte au lifespan, qui démarre le serveur sans elle. Une version
-    illisible (`schema_version` qui n'est pas une table d'entiers) est refusée
+    illisible (`schema_version` qui n'est pas une table d'entiers, ou sans
+    colonne `version`) est refusée
     de la même façon : on ne migre pas ce qu'on ne sait pas lire.
 
     Une base à migrer est d'abord copiée (B2, `db/backups.py`). Si la copie
@@ -348,7 +351,10 @@ def initialize_schema(*, copy_before_migration: bool = True) -> None:
     conn = get_connection()
     try:
         current = read_schema_version(conn)
-    except ValueError as exc:
+    except (ValueError, sqlite3.Error) as exc:
+        # Une table sans colonne `version` lève une erreur SQLite, pas une
+        # ValueError ; une base illisible aussi. Dans tous les cas : rien
+        # d'écrit, et l'écran général plutôt qu'un démarrage qui plante.
         reason = DatabaseUnavailable(str(exc))
         refuse(reason)
         raise reason from exc

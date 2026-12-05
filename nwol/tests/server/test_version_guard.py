@@ -313,8 +313,13 @@ def test_restore_refuses_a_backup_from_a_newer_version(client, tmp_path):
             "DROP TABLE schema_version; CREATE TABLE schema_version (version TEXT);"
             "INSERT INTO schema_version VALUES ('1');"
         ),
+        # Une table sans colonne `version` : erreur SQLite, pas ValueError.
+        lambda conn: conn.executescript(
+            "DROP TABLE schema_version; CREATE TABLE schema_version (v INTEGER);"
+            "INSERT INTO schema_version VALUES (1);"
+        ),
     ],
-    ids=["view", "text"],
+    ids=["view", "text", "no-version-column"],
 )
 def test_restore_refuses_an_unreadable_version(client, tmp_path, edit):
     res = client.post("/api/data/import", content=_candidate(tmp_path, client, edit))
@@ -337,16 +342,25 @@ def test_restore_still_accepts_a_backup_of_the_same_version(client):
 
 # ── Après les relectures du 5 décembre (sécurité, invariants) ────────────────
 
-def test_an_unreadable_version_is_refused_without_writing(data_dir, tmp_path):
-    """`schema_version` qui n'est plus une table d'entiers (une vue, ici) : la
-    base est refusée, l'écran général s'affiche, rien n'est écrit. Avant, le
-    démarrage plantait et la coque n'ouvrait rien."""
+@pytest.mark.parametrize(
+    "script",
+    [
+        "DROP TABLE schema_version; CREATE VIEW schema_version AS SELECT 'x' AS version;",
+        # Une erreur SQLite (« no such column »), et non une ValueError.
+        "DROP TABLE schema_version; CREATE TABLE schema_version (v INTEGER); INSERT INTO schema_version VALUES (1);",
+    ],
+    ids=["view", "no-version-column"],
+)
+def test_an_unreadable_version_is_refused_without_writing(data_dir, tmp_path, script):
+    """`schema_version` qui ne se lit plus (une vue, une table sans colonne
+    `version`) : la base est refusée, l'écran général s'affiche, rien n'est
+    écrit. Avant, le démarrage plantait et la coque n'ouvrait rien."""
     import db
     from db.schema import initialize_schema
 
     initialize_schema()
     with db.get_connection() as conn:
-        conn.executescript("DROP TABLE schema_version; CREATE VIEW schema_version AS SELECT 'x' AS version;")
+        conn.executescript(script)
     db.close_connection()
     content_before = _dump(_copy_of(data_dir / "nwol.db", tmp_path / "avant"))
 

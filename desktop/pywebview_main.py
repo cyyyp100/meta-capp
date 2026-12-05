@@ -512,6 +512,22 @@ def _api_status(path: str, token: str | None) -> int | None:
         return None
 
 
+def _token_accepted(token: str | None) -> bool:
+    """L'instance qui tient le port accepte-t-elle ce nonce ?
+
+    Vérifié sur `/api/health/database`, qui exige le nonce SANS toucher la base :
+    une instance dont la base est refusée (« Mets à jour Meta-Capp »,
+    server/database_guard.py) répond 503 sur tout le reste de l'API, et un
+    second lancement doit quand même la rouvrir. Une instance d'avant la 0.2.8
+    ne connaît pas cette route (404) : on retombe alors sur `/api/preferences`,
+    qui exige le nonce elle aussi — une mise à jour lancée pendant que
+    l'ancienne version tourne encore la rouvre comme avant."""
+    status = _api_status("/api/health/database", token)
+    if status == 404:
+        status = _api_status("/api/preferences", token)
+    return status == 200
+
+
 def _claim_or_reopen(timeout: float = 15.0) -> tuple[socket.socket | None, str | None]:
     """Le port, ou l'instance qui le tient.
 
@@ -533,12 +549,8 @@ def _claim_or_reopen(timeout: float = 15.0) -> tuple[socket.socket | None, str |
                 answered = True
                 deadline = min(deadline, time.monotonic() + _INSTANCE_FILE_GRACE_S)
             token = _instance_token()
-            # Le nonce se vérifie sur une route qui l'exige SANS toucher la base :
-            # une instance dont la base est refusée (« Mets à jour Meta-Capp »,
-            # server/database_guard.py) répond 503 sur tout le reste de l'API,
-            # et un second lancement doit quand même la rouvrir.
             for candidate in ((token, None) if token else (None,)):
-                if _api_status("/api/health/database", candidate) == 200:
+                if _token_accepted(candidate):
                     return None, candidate
         if time.monotonic() >= deadline:
             break
