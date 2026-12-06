@@ -14,6 +14,9 @@ from pathlib import Path
 
 import db
 from config.settings import ASSETS_DIR, LOG_FILE
+from db import backups, migrations
+from db.version import read_schema_version
+from i18n import t
 
 logger = logging.getLogger("services.data_export")
 
@@ -21,6 +24,14 @@ SQLITE_MAGIC = b"SQLite format 3\x00"
 MAX_IMPORT_BYTES = 512 * 1024 * 1024  # garde-fou grossier (DB locale ~Mo)
 # Copie de la base prise juste avant une restauration : `nwol.db.pre-import-…`.
 SAFETY_BACKUP_MARK = ".pre-import-"
+
+
+class BackupTooNew(ValueError):
+    """La sauvegarde vient d'une version de Meta-Capp plus récente que celle-ci
+    (B1) : la restaurer, ce serait installer une base que cette version ne sait
+    pas lire, et qu'elle ne doit pas modifier."""
+
+    message_key = "data.import_too_new"
 
 
 def export_db() -> str:
@@ -41,25 +52,39 @@ def import_db(content: bytes) -> dict:
     la DB vivante via l'API backup (les connexions des autres threads restent
     valides), backup de sécurité de l'existant, et re-migration.
 
-    Lève ValueError si le fichier n'est pas une sauvegarde exploitable."""
+    Lève BackupTooNew si la sauvegarde vient d'une version plus récente de
+    Meta-Capp, ValueError si le fichier n'est pas une sauvegarde exploitable.
+    Dans les deux cas, la base en service n'a pas été touchée."""
     if not content or len(content) > MAX_IMPORT_BYTES:
-        raise ValueError("Fichier de sauvegarde vide ou trop volumineux")
+        raise ValueError(t("data.import_size"))
     if not content.startswith(SQLITE_MAGIC):
-        raise ValueError("Ce fichier n'est pas une base SQLite Meta-Capp")
+        raise ValueError(t("data.import_not_sqlite"))
 
     tmp = Path(tempfile.mkdtemp(prefix="nwol_import_")) / "candidate.db"
     tmp.write_bytes(content)
     try:
         src = sqlite3.connect(str(tmp))
         try:
+            # Le fichier vient de n'importe où : les expressions de son schéma
+            # (colonnes générées, vues) n'appellent que des fonctions sans effet.
+            src.execute("PRAGMA trusted_schema=OFF")
             ok = src.execute("PRAGMA integrity_check").fetchone()[0]
             if ok != "ok":
-                raise ValueError("Sauvegarde corrompue (integrity_check)")
+                raise ValueError(t("data.import_corrupt"))
             has_docs = src.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='documents'"
             ).fetchone()
             if has_docs is None:
-                raise ValueError("Sauvegarde invalide (schéma Meta-Capp absent)")
+                raise ValueError(t("data.import_no_schema"))
+            # B1 : refusée AVANT la copie de sécurité et avant toute écriture
+            # dans la base en service.
+            try:
+                version = read_schema_version(src)
+            except (ValueError, sqlite3.Error) as exc:
+                # Une vue, un texte, une table sans colonne `version`…
+                raise ValueError(t("data.import_bad_version")) from exc
+            if version is not None and version > migrations.TARGET_SCHEMA_VERSION:
+                raise BackupTooNew(t(BackupTooNew.message_key))
 
             # Copie de sécurité de la base actuelle avant remplacement. VACUUM
             # INTO et non une copie du fichier : en WAL, les dernières écritures
@@ -84,9 +109,15 @@ def import_db(content: bytes) -> dict:
         shutil.rmtree(tmp.parent, ignore_errors=True)
 
     # La sauvegarde peut venir d'une version antérieure : remonter le schéma.
+    # SANS copie d'avant migration (B2) : le fichier choisi par l'élève est
+    # cette copie, et la copie de sécurité ci-dessus garde la base remplacée.
+    # La faire ici, la base en service déjà écrasée, c'était risquer un échec
+    # au pire moment (base restaurée, ni migrée ni utilisable) ; la faire avant,
+    # un doublon du fichier choisi, qui chasserait une vraie copie d'avant mise
+    # à jour des trois gardées.
     from db.schema import initialize_schema
 
-    initialize_schema()
+    initialize_schema(copy_before_migration=False)
     logger.info("Base restaurée depuis une sauvegarde (backup de sécurité : %s).", safety)
     return {"restored": True, "safety_backup": safety}
 
@@ -123,6 +154,9 @@ def purge_all_data() -> dict:
     # sur le disque et pas seulement aux yeux de SQLite.
     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     _discard_safety_backups()
+    # Les copies prises avant chaque montée de version (db/backups.py) : des
+    # doubles complets des données, comme la copie de sécurité ci-dessus.
+    backups.discard_all()
 
     shutil.rmtree(ASSETS_DIR, ignore_errors=True)
     # Copies des documents envoyés depuis le navigateur : des données de

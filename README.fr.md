@@ -594,9 +594,9 @@ sur macOS, `%APPDATA%\Meta-Capp\` sur Windows, `~/.local/share/Meta-Capp/` sur L
 - **Portabilité** : exportez tout en un clic (Réglages ▸ Données ▸ *Exporter mes données*) ;
   c'est un fichier SQLite standard que vous pouvez ouvrir vous-même.
 - **Effacement** : un bouton *Tout effacer* supprime le profil, les questions, les
-  flashcards, les documents, les journaux et la copie de sécurité conservée lors de la
-  restauration d'une sauvegarde. Supprimer le dossier de données de l'application efface
-  le reste. Rien ne subsiste ailleurs.
+  flashcards, les documents, les journaux, la copie de sécurité conservée lors de la
+  restauration d'une sauvegarde et les copies faites avant les mises à jour. Supprimer le
+  dossier de données de l'application efface le reste. Rien ne subsiste ailleurs.
 - **Les journaux** restent sur votre disque jusqu'à ce que vous les exportiez (*Signaler un
   problème*). Ils contiennent des noms de fichiers et des traces d'erreur, jamais le texte
   de vos documents ; votre dossier personnel y apparaît sous la forme `~`. Relisez-les
@@ -604,6 +604,29 @@ sur macOS, `%APPDATA%\Meta-Capp\` sur Windows, `~/.local/share/Meta-Capp/` sur L
 
 La politique de confidentialité complète se trouve dans [PRIVACY.md](PRIVACY.md), également
 accessible depuis Réglages ▸ Aide ▸ À propos, à côté des licences des composants tiers.
+
+### Revenir à une version précédente
+
+Avant chaque mise à jour qui change la façon dont vos données sont rangées, Meta-Capp
+les copie dans le dossier `backups` du dossier de données ci-dessus, et garde les trois
+copies les plus récentes. Chaque copie porte sa date et la version de données qu'elle
+contient, par exemple `nwol-20261205-153012-v47.db`. Rien ne les restaure
+automatiquement.
+
+Une version plus ancienne de Meta-Capp ne touche jamais à des données enregistrées par
+une version plus récente : elle affiche « Mets à jour Meta-Capp » à la place. Pour
+utiliser exprès une version plus ancienne avec vos données d'avant la mise à jour :
+
+1. Quittez Meta-Capp.
+2. Dans le dossier de données, déplacez `nwol.db` dans un autre dossier pour le garder,
+   avec `nwol.db-wal` et `nwol.db-shm` s'ils sont là. Ne les supprimez pas : ils
+   contiennent tout ce que vous avez fait depuis la mise à jour.
+3. Copiez la sauvegarde voulue du dossier `backups` vers le dossier de données, et
+   renommez la copie `nwol.db`.
+4. Lancez l'ancienne version.
+
+Ce que vous avez fait après la mise à jour reste dans les fichiers mis de côté : pour le
+retrouver, remettez-les en place et installez la dernière version.
 
 ---
 

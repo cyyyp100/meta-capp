@@ -8,10 +8,11 @@ import os
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+from i18n import t
 from services import data_export
 
 router = APIRouter(prefix="/data", tags=["data"])
@@ -46,11 +47,17 @@ def export_logs() -> FileResponse:
     return _serve_then_cleanup(path, "application/zip")
 
 
-@router.post("/import")
-async def import_db(request: Request) -> dict:
+@router.post("/import", response_model=None)
+async def import_db(request: Request) -> dict | JSONResponse:
     content = await request.body()
     try:
         return data_export.import_db(content)
+    except data_export.BackupTooNew:
+        # Un état connu, pas un fichier abîmé : l'interface le dit autrement (B1).
+        # Le texte vient de la clé, jamais de l'exception (CodeQL
+        # py/stack-trace-exposure) : rien de ce qu'elle porte ne sort.
+        detail = t(data_export.BackupTooNew.message_key)
+        return JSONResponse({"detail": detail, "code": "backup_too_new"}, status_code=409)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

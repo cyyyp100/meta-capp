@@ -1209,6 +1209,10 @@ if not getattr(sys, "frozen", False):
         DB_PATH = str(Path(_db_override).expanduser().resolve())
 
 DB_SCHEMA_VERSION = 47
+# Copies de la base prises avant chaque montée de version (db/backups.py), dans
+# `backups/` à côté de la base. Les plus récentes sont gardées, les autres
+# effacées : chacune est un double complet des données de l'élève.
+DB_BACKUP_KEEP = 3
 
 # Logs
 LOG_MAX_BYTES = 1_000_000

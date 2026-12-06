@@ -185,3 +185,69 @@ def test_export_logs(client, tmp_path, monkeypatch):
     res = client.get("/api/data/export-logs")
     assert res.status_code == 200
     assert res.content[:2] == b"PK"  # zip
+
+
+def test_purge_removes_the_copies_made_before_migrations(client):
+    """« Tout effacer » : chaque copie d'avant migration (db/backups.py), et
+    rien d'autre — le dossier n'est retiré que s'il est vide."""
+    from pathlib import Path
+
+    import db
+
+    folder = Path(db.DB_PATH).parent / "backups"
+    folder.mkdir()
+    for name in ("nwol-20251201-120000-v46.db", "nwol-20251201-120000-v46.db.partial"):
+        (folder / name).write_bytes(b"copie")
+    assert client.post("/api/data/purge", json={"confirm": "EFFACER"}).status_code == 200
+    assert not folder.exists()
+
+    folder.mkdir()
+    (folder / "nwol-20251201-120000-v46.db").write_bytes(b"copie")
+    (folder / "a-moi.txt").write_bytes(b"pas une copie")
+    assert client.post("/api/data/purge", json={"confirm": "EFFACER"}).status_code == 200
+    assert [p.name for p in folder.iterdir()] == ["a-moi.txt"]
+
+
+def _older_backup(client, tmp_path) -> bytes:
+    """Une sauvegarde de la version précédente du schéma."""
+    from db import migrations
+
+    path = tmp_path / "ancienne.db"
+    path.write_bytes(client.get("/api/data/export").content)
+    conn = sqlite3.connect(str(path))
+    with conn:
+        conn.execute("UPDATE schema_version SET version = ?", (migrations.TARGET_SCHEMA_VERSION - 1,))
+    conn.close()
+    return path.read_bytes()
+
+
+def test_restoring_an_older_backup_migrates_it_without_a_copy(client, tmp_path):
+    """La sauvegarde choisie EST la copie d'avant migration : aucune copie en
+    plus dans `backups/` (elle chasserait une vraie copie d'avant mise à jour),
+    et la base restaurée est migrée."""
+    from pathlib import Path
+
+    import db
+    from db import migrations
+
+    backup = _older_backup(client, tmp_path)
+    assert client.post("/api/data/import", content=backup).status_code == 200
+    assert not (Path(db.DB_PATH).parent / "backups").exists()
+    version = db.get_connection().execute("SELECT version FROM schema_version").fetchone()[0]
+    assert version == migrations.TARGET_SCHEMA_VERSION
+    assert client.get("/api/health/database").json() == {"state": "ok"}
+
+
+def test_restoring_an_older_backup_cannot_fail_on_the_copy(client, tmp_path):
+    """Le cas relevé à la relecture : une copie d'avant migration qui échouait
+    APRÈS l'écrasement de la base laissait une base restaurée, ni migrée ni
+    utilisable. Ici, `backups` est un fichier : aucune copie n'est tentée."""
+    from pathlib import Path
+
+    import db
+
+    (Path(db.DB_PATH).parent / "backups").write_bytes(b"pas un dossier")
+    backup = _older_backup(client, tmp_path)
+    assert client.post("/api/data/import", content=backup).status_code == 200
+    assert client.get("/api/health/database").json() == {"state": "ok"}
+    assert client.get("/api/library/documents").status_code == 200

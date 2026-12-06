@@ -22,7 +22,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import { useT } from "../i18n";
 import { Card } from "./Card";
 
@@ -48,8 +48,11 @@ export function DataSection() {
     try {
       await api.importDb(await file.arrayBuffer());
       toast.success(t("data.import_done"));
-    } catch {
-      toast.error(t("data.import_error"));
+    } catch (e) {
+      // Une sauvegarde d'une version plus récente n'est pas un fichier abîmé :
+      // la restaurer demande seulement de mettre Meta-Capp à jour (B1).
+      const tooNew = e instanceof ApiError && e.code === "backup_too_new";
+      toast.error(t(tooNew ? "data.import_too_new" : "data.import_error"));
     }
   }
 

@@ -1,7 +1,12 @@
 # db/schema.py — Création des tables SQLite
 import logging
-from db import get_connection
+import sqlite3
+
+import db
+from db import DatabaseTooNew, DatabaseUnavailable, get_connection, migrations, refuse
+from db.backups import DatabaseBackupFailed, backup_before_migration
 from db.migrations import run_migrations
+from db.version import read_schema_version
 
 logger = logging.getLogger("DB.schema")
 
@@ -326,8 +331,47 @@ CREATE INDEX IF NOT EXISTS idx_bm_discussion ON brainstorm_messages(discussion_i
 """
 
 
-def initialize_schema() -> None:
-    conn = get_connection()
+def initialize_schema(*, copy_before_migration: bool = True) -> None:
+    """Crée ou met à jour le schéma de la base.
+
+    Une base plus récente que l'application n'est jamais modifiée (B1) :
+    `get_connection` la refuse sans l'ouvrir en écriture, et la version est
+    relue ici, avant toute écriture, pour le cas où cette lecture seule n'a pas
+    abouti. La base est alors refusée pour tout le processus, et l'exception
+    remonte au lifespan, qui démarre le serveur sans elle. Une version
+    illisible (`schema_version` qui n'est pas une table d'entiers, ou sans
+    colonne `version`) est refusée
+    de la même façon : on ne migre pas ce qu'on ne sait pas lire.
+
+    Une base à migrer est d'abord copiée (B2, `db/backups.py`). Si la copie
+    échoue, pas de migration : la base est refusée de la même façon.
+    `copy_before_migration=False` : seulement pour la restauration d'une
+    sauvegarde (`services/data_export.import_db`), où le fichier choisi par
+    l'élève EST la copie d'avant migration."""
+    try:
+        conn = get_connection()
+        current = read_schema_version(conn)
+    except (ValueError, sqlite3.Error) as exc:
+        # Une base qui ne s'ouvre pas (un fichier qui n'est pas une base
+        # SQLite, remis à la main à la place de nwol.db ; un verrou tenu par un
+        # autre programme), ou dont la version ne se lit pas (une vue, une
+        # table sans colonne `version`). Rien n'a été écrit : l'écran général,
+        # plutôt qu'un démarrage qui plante sans rien montrer. Un refus de la
+        # garde (DatabaseUnavailable) n'est pas une de ces erreurs : il passe.
+        reason = DatabaseUnavailable(str(exc))
+        refuse(reason)
+        raise reason from exc
+    target = migrations.TARGET_SCHEMA_VERSION
+    if current is not None and current > target:
+        reason = DatabaseTooNew(current, target)
+        refuse(reason)
+        raise reason
+    if copy_before_migration and _needs_backup(conn, current, target):
+        try:
+            backup_before_migration(conn, current or 1)
+        except DatabaseBackupFailed as reason:
+            refuse(reason)
+            raise
     with conn:
         conn.executescript(SCHEMA_SQL)
         run_migrations(conn)
@@ -337,6 +381,17 @@ def initialize_schema() -> None:
     from db.lang_db import seed_session_types
     seed_session_types()
     logger.info("Schéma SQLite initialisé.")
+
+
+def _needs_backup(conn, current: int | None, target: int) -> bool:
+    """Une base qui existe déjà et va être migrée. Une base neuve n'a rien à
+    perdre, une base à jour ne va pas changer de forme."""
+    if db.DB_PATH == ":memory:":
+        return False
+    if current is not None:
+        return current < target
+    # Sans version : neuve (aucune table), ou d'avant le versionnage du schéma.
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone() is not None
 
 
 def _ensure_default_user(conn) -> None:

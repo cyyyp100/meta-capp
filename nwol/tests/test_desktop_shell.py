@@ -252,6 +252,65 @@ def test_running_instance_is_reopened_with_its_own_token(monkeypatch, tmp_path):
     assert shell._claim_or_reopen() == (None, NONCE)
 
 
+def test_an_instance_whose_database_is_refused_is_still_reopened(monkeypatch, tmp_path):
+    """Une instance qui affiche « Mets à jour Meta-Capp » répond 503 sur toute
+    l'API sauf la santé et l'état de la base (server/database_guard.py). Son
+    nonce se vérifie donc là : un second lancement la rouvre au lieu d'échouer."""
+    from server.database_guard import OPEN_PATHS
+
+    monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
+    shell._write_instance(NONCE)
+    monkeypatch.setattr(shell, "_claim_port", lambda: None)
+
+    def api_status(path, token):
+        if path == "/api/health":
+            return 200
+        if token != NONCE:
+            return 403  # LocalOnlyGuard : nonce absent ou faux
+        return 200 if path in OPEN_PATHS else 503  # DatabaseGuard
+
+    monkeypatch.setattr(shell, "_api_status", api_status)
+    assert shell._claim_or_reopen() == (None, NONCE)
+
+
+def test_an_instance_from_before_the_database_state_route_is_reopened(monkeypatch, tmp_path):
+    """Une mise à jour lancée pendant que l'ancienne version (≤ 0.2.7) tient
+    encore le port : `/api/health/database` n'existe pas chez elle (404). Le
+    nonce se vérifie alors sur `/api/preferences`, comme avant."""
+    monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
+    shell._write_instance(NONCE)
+    monkeypatch.setattr(shell, "_claim_port", lambda: None)
+
+    def api_status(path, token):
+        if path == "/api/health":
+            return 200
+        if token != NONCE:
+            return 403
+        return 404 if path == "/api/health/database" else 200
+
+    monkeypatch.setattr(shell, "_api_status", api_status)
+    assert shell._claim_or_reopen() == (None, NONCE)
+
+
+def test_a_404_alone_never_proves_the_token(monkeypatch, tmp_path):
+    """Le repli sur `/api/preferences` n'accepte qu'un 200 : un 404 sur l'état
+    de la base suivi d'un refus n'est pas une preuve, et le port reste « tenu
+    par une instance qu'on ne peut pas rouvrir »."""
+    monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
+    shell._write_instance(NONCE)
+    monkeypatch.setattr(shell, "_claim_port", lambda: None)
+    monkeypatch.setattr(shell, "_INSTANCE_FILE_GRACE_S", 0.4)
+
+    def api_status(path, token):
+        if path == "/api/health":
+            return 200
+        return 404 if path == "/api/health/database" else 403
+
+    monkeypatch.setattr(shell, "_api_status", api_status)
+    with pytest.raises(RuntimeError, match="autre instance de Meta-Capp"):
+        shell._claim_or_reopen()
+
+
 def test_an_instance_still_starting_is_waited_for(monkeypatch, tmp_path):
     """Double-clic impatient : la première instance ne répond pas encore, puis
     répond et écrit son fichier — on la rouvre au lieu d'échouer."""

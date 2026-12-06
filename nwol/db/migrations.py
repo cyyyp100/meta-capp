@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 
 from config.settings import DB_SCHEMA_VERSION
+from db.version import DatabaseTooNew
 
 logger = logging.getLogger("DB.migrations")
 
@@ -12,8 +13,14 @@ TARGET_SCHEMA_VERSION = DB_SCHEMA_VERSION
 
 
 def run_migrations(conn) -> None:
-    """Applique les migrations nécessaires jusqu'à la version cible."""
+    """Applique les migrations nécessaires jusqu'à la version cible.
+
+    Ne sait que monter : une base plus récente que l'application est refusée
+    avant toute écriture (B1). `db.get_connection` et `initialize_schema` l'ont
+    normalement déjà refusée ; ceci tient si un appelant passe à côté."""
     current = _current_version(conn)
+    if current > TARGET_SCHEMA_VERSION:
+        raise DatabaseTooNew(current, TARGET_SCHEMA_VERSION)
     if current < 2 <= TARGET_SCHEMA_VERSION:
         _migrate_to_v2(conn)
         _set_version(conn, 2)
