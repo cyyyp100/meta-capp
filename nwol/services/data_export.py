@@ -31,6 +31,8 @@ class BackupTooNew(ValueError):
     (B1) : la restaurer, ce serait installer une base que cette version ne sait
     pas lire, et qu'elle ne doit pas modifier."""
 
+    message_key = "data.import_too_new"
+
 
 def export_db() -> str:
     """Snapshot cohérent de la DB (VACUUM INTO : sûr sous WAL, DB compactée).
@@ -82,7 +84,7 @@ def import_db(content: bytes) -> dict:
                 # Une vue, un texte, une table sans colonne `version`…
                 raise ValueError(t("data.import_bad_version")) from exc
             if version is not None and version > migrations.TARGET_SCHEMA_VERSION:
-                raise BackupTooNew(t("data.import_too_new"))
+                raise BackupTooNew(t(BackupTooNew.message_key))
 
             # Copie de sécurité de la base actuelle avant remplacement. VACUUM
             # INTO et non une copie du fichier : en WAL, les dernières écritures

@@ -296,6 +296,9 @@ def test_restore_refuses_a_backup_from_a_newer_version(client, tmp_path):
     res = client.post("/api/data/import", content=newer)
     assert res.status_code == 409
     assert res.json()["code"] == "backup_too_new"
+    from i18n import t
+
+    assert res.json()["detail"] == t("data.import_too_new")
     # La base en service n'a pas bougé, et aucune copie de sécurité n'a été prise.
     assert _documents() == ["garde.pdf"]
     assert _safety_copies() == []
