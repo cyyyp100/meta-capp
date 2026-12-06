@@ -44,6 +44,7 @@
 
 ## News
 
+- **2026-12-06 · v0.2.8** — An older version never changes your data any more, and a copy is made before every update that changes its format; a new graphite dark theme; large PDFs open without waiting.
 - **2026-11-18 · v0.2.7** — Security and maintenance: react-router 7 and fresher dependencies (PDF engine, FastAPI, uvicorn, websockets 17).
 - **2026-10-27 · v0.2.5** — Clikoda proofreads your flashcards once a week (nothing changes without you); the quiz no longer waits between questions.
 - **2026-10-26 · v0.2.4** — Clikoda says she is an AI from her first message; third-party licenses in *Settings ▸ Help ▸ About*.
