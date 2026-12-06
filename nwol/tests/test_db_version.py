@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import shutil
 import sqlite3
+import sys
 from pathlib import Path
 
 import pytest
@@ -57,7 +58,10 @@ def test_probe_reads_the_writes_still_in_the_wal(tmp_path):
 
 def test_probe_handles_awkward_paths(tmp_path):
     # `?`, `#` et `%` ont un sens dans une URI : ils doivent rester des caractères.
-    folder = tmp_path / "Créations #2 ?%20 50%"
+    # Windows interdit `?` dans un nom de fichier : aucun chemin réel ne peut l'y
+    # contenir, `#` et `%` suffisent à y éprouver l'échappement.
+    question = "" if sys.platform == "win32" else "?"
+    folder = tmp_path / f"Créations #2 {question}%20 50%"
     folder.mkdir()
     _wal_database(folder / "nwol.db", 12)
     assert probe_schema_version(str(folder / "nwol.db")) == 12
