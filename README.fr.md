@@ -629,6 +629,10 @@ utiliser exprès une version plus ancienne avec vos données d'avant la mise à 
 Ce que vous avez fait après la mise à jour reste dans les fichiers mis de côté : pour le
 retrouver, remettez-les en place et installez la dernière version.
 
+Restaurer une sauvegarde (Réglages ▸ Données) garde aussi les données qu'elle remplace, à
+côté de `nwol.db` : `nwol.db.pre-import-<date>-<heure>`. Pour annuler une restauration,
+suivez les mêmes étapes avec ce fichier à la place d'une copie de `backups`.
+
 ---
 
 ## Contribuer

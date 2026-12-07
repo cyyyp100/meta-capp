@@ -11,8 +11,10 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from i18n import t
+from server.security import import_path_allowed
 from services import data_export
 
 router = APIRouter(prefix="/data", tags=["data"])
@@ -34,6 +36,14 @@ def _serve_then_cleanup(path: str, media_type: str) -> FileResponse:
     )
 
 
+def _refused(exc: data_export.RestoreRefused) -> JSONResponse:
+    """Le texte vient de la clé, jamais de l'exception (CodeQL
+    py/stack-trace-exposure) : rien de ce qu'elle porte ne sort. Une sauvegarde
+    plus récente est un état connu, pas un fichier abîmé (B1) : 409."""
+    status = 409 if isinstance(exc, data_export.BackupTooNew) else 400
+    return JSONResponse({"detail": t(exc.message_key), "code": exc.code}, status_code=status)
+
+
 @router.get("/export")
 def export_db() -> FileResponse:
     return _serve_then_cleanup(data_export.export_db(), "application/vnd.sqlite3")
@@ -49,17 +59,19 @@ def export_logs() -> FileResponse:
 
 @router.post("/import", response_model=None)
 async def import_db(request: Request) -> dict | JSONResponse:
-    content = await request.body()
+    # Lu par morceaux et borné : un corps démesuré est refusé sans être gardé
+    # en mémoire en entier.
+    content = bytearray()
+    async for chunk in request.stream():
+        content += chunk
+        if len(content) > data_export.MAX_IMPORT_BYTES:
+            return _refused(data_export.RestoreRefused("backup_size", "data.import_size"))
     try:
-        return data_export.import_db(content)
-    except data_export.BackupTooNew:
-        # Un état connu, pas un fichier abîmé : l'interface le dit autrement (B1).
-        # Le texte vient de la clé, jamais de l'exception (CodeQL
-        # py/stack-trace-exposure) : rien de ce qu'elle porte ne sort.
-        detail = t(data_export.BackupTooNew.message_key)
-        return JSONResponse({"detail": detail, "code": "backup_too_new"}, status_code=409)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        # Vérifier, migrer et recopier une base prend du temps (B3) : hors de
+        # la boucle d'événements, que le reste de l'API continue de servir.
+        return await run_in_threadpool(data_export.import_db, content, path_allowed=import_path_allowed)
+    except data_export.RestoreRefused as exc:
+        return _refused(exc)
 
 
 class PurgeBody(BaseModel):

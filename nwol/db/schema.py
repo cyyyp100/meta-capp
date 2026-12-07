@@ -331,7 +331,7 @@ CREATE INDEX IF NOT EXISTS idx_bm_discussion ON brainstorm_messages(discussion_i
 """
 
 
-def initialize_schema(*, copy_before_migration: bool = True) -> None:
+def initialize_schema() -> None:
     """Crée ou met à jour le schéma de la base.
 
     Une base plus récente que l'application n'est jamais modifiée (B1) :
@@ -345,9 +345,11 @@ def initialize_schema(*, copy_before_migration: bool = True) -> None:
 
     Une base à migrer est d'abord copiée (B2, `db/backups.py`). Si la copie
     échoue, pas de migration : la base est refusée de la même façon.
-    `copy_before_migration=False` : seulement pour la restauration d'une
-    sauvegarde (`services/data_export.import_db`), où le fichier choisi par
-    l'élève EST la copie d'avant migration."""
+
+    Une erreur SQLite pendant la mise à jour du schéma (B3 : une table dont il
+    manque une colonne, laissée par une restauration d'avant la 0.2.9) refuse
+    la base elle aussi. Le serveur démarre, et l'écran général le dit, au lieu
+    d'un démarrage qui échoue à chaque lancement sans rien montrer."""
     try:
         conn = get_connection()
         current = read_schema_version(conn)
@@ -366,21 +368,49 @@ def initialize_schema(*, copy_before_migration: bool = True) -> None:
         reason = DatabaseTooNew(current, target)
         refuse(reason)
         raise reason
-    if copy_before_migration and _needs_backup(conn, current, target):
+    if _needs_backup(conn, current, target):
         try:
             backup_before_migration(conn, current or 1)
         except DatabaseBackupFailed as reason:
             refuse(reason)
             raise
+    try:
+        complete_schema(conn)
+    except DatabaseUnavailable:
+        raise
+    except Exception as exc:
+        # Une erreur SQLite, ou une migration qui bute sur une donnée : la
+        # trace va au journal, l'écran général s'affiche.
+        logger.exception("Mise à jour du schéma impossible")
+        reason = DatabaseUnavailable(str(exc))
+        refuse(reason)
+        raise reason from exc
+    logger.info("Schéma SQLite initialisé.")
+
+
+def upgrade_schema(conn: sqlite3.Connection) -> None:
+    """Le schéma de l'application et ses migrations, appliqués à `conn`.
+
+    N'importe quelle base, pas seulement celle en service : la restauration
+    (services/data_export) migre ainsi la copie d'une sauvegarde, et construit
+    la base neuve où elle recopie les données. Rien d'autre n'est écrit : ni
+    l'utilisateur par défaut, ni les données de référence."""
     with conn:
         conn.executescript(SCHEMA_SQL)
         run_migrations(conn)
+
+
+def complete_schema(conn: sqlite3.Connection) -> None:
+    """`upgrade_schema`, puis l'utilisateur par défaut et les données de
+    référence. Seulement sur la base en service (`conn` = `get_connection()`) :
+    les données de référence passent par elle."""
+    upgrade_schema(conn)
+    with conn:
         _ensure_default_user(conn)
     from db.quiz_questions import seed_static_questions
     seed_static_questions()
     from db.lang_db import seed_session_types
     seed_session_types()
-    logger.info("Schéma SQLite initialisé.")
 
 
 def _needs_backup(conn, current: int | None, target: int) -> bool:

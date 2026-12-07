@@ -58,6 +58,7 @@ __all__ = [
     "page_words",
     "search_page",
     "clear_reader_cache",
+    "forget_all_page_texts",
     "forget_path_caches",
     "delete_document",
     "rename_document",
@@ -348,6 +349,13 @@ def clear_reader_cache(doc_id: int) -> None:
     doc = _get_document(doc_id)
     if doc and doc.get("path"):
         _clear_reader_cache(doc["path"])
+
+
+def forget_all_page_texts() -> None:
+    """Oublie le texte de toutes les pages gardé en mémoire : la base vient
+    d'être remplacée (restauration, « Tout effacer »), et un document de la
+    nouvelle base peut reprendre l'identifiant d'un ancien."""
+    _PAGE_TEXT_CACHE.clear()
 
 
 def forget_path_caches(doc_id: int, path: str | None, engine: str | None) -> None:

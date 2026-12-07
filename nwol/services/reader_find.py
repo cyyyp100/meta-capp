@@ -26,7 +26,7 @@ from utils.text import find_all, fold_query, fold_with_map, utf16_offsets
 
 logger = logging.getLogger("services.reader_find")
 
-__all__ = ["find_in_document", "find_on_page", "forget"]
+__all__ = ["find_in_document", "find_on_page", "forget", "forget_all"]
 
 # Index : {doc_id: {key: (chemin, mtime, page_count), pages: [texte plié]}}, LRU.
 # Seuls les textes pliés sont gardés, jamais les tables de positions (`map`), cinq
@@ -119,6 +119,13 @@ def forget(doc_id: int) -> None:
     document supprimé ou relié à un autre fichier (library.forget_path_caches)."""
     with _LOCK:
         _INDEX.pop(int(doc_id), None)
+
+
+def forget_all() -> None:
+    """Oublie tous les index : la base vient d'être remplacée (restauration,
+    « Tout effacer »), et ses identifiants ne désignent plus les mêmes documents."""
+    with _LOCK:
+        _INDEX.clear()
 
 
 # ── Interne ──────────────────────────────────────────────────────────────────

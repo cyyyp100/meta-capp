@@ -54,7 +54,7 @@ def render_page(pdf_path: str, page_number: int, zoom: float = 2.5) -> str:
     (``assets/page_cache/<pdf_hash>/page_NNN_z<zoom>.png``).
     """
     cache_dir = page_cache_dir(pdf_path)
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     out_path = _cache_file(cache_dir, f"page_{page_number:03d}_z{zoom:g}.png")
     if out_path.exists():
         return str(out_path)
@@ -89,9 +89,12 @@ def render_page(pdf_path: str, page_number: int, zoom: float = 2.5) -> str:
     # purgés en fin de séance. Le fichier est écrit à côté puis renommé : une
     # requête concurrente sur la même page ne sert jamais un PNG à moitié écrit.
     # Le nom provisoire suit le motif `page_*.png`, que les purges balaient.
+    # Créé en 0600 : une page rendue montre le document de l'élève (B3).
     partial = out_path.with_name(f"{out_path.stem}.{uuid.uuid4().hex}.part.png")
     try:
-        image.save(str(partial), format="PNG", compress_level=1)
+        fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(fd, "wb") as out:
+            image.save(out, format="PNG", compress_level=1)
         try:
             os.replace(partial, out_path)
         except PermissionError:

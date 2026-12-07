@@ -29,6 +29,16 @@ import { Card } from "./Card";
 /** Mot de confirmation exigé par le serveur (`routers/data.py`), non traduit. */
 const PURGE_WORD = "EFFACER";
 
+// Code du refus d'une restauration (server/routers/data.py) → message.
+const RESTORE_REFUSALS = new Map<string, string>([
+  ["backup_too_new", "data.import_too_new"],
+  ["backup_unusable", "data.import_unusable"],
+  ["backup_unsafe_path", "data.import_unsafe_path"],
+  ["backup_safety_failed", "data.import_safety_failed"],
+  ["backup_failed", "data.import_failed"],
+  ["backup_not_recovered", "data.import_not_recovered"],
+]);
+
 export function DataSection() {
   const t = useT();
   const confirm = useConfirm();
@@ -49,10 +59,11 @@ export function DataSection() {
       await api.importDb(await file.arrayBuffer());
       toast.success(t("data.import_done"));
     } catch (e) {
-      // Une sauvegarde d'une version plus récente n'est pas un fichier abîmé :
-      // la restaurer demande seulement de mettre Meta-Capp à jour (B1).
-      const tooNew = e instanceof ApiError && e.code === "backup_too_new";
-      toast.error(t(tooNew ? "data.import_too_new" : "data.import_error"));
+      // Le serveur dit pourquoi il refuse (B1, B3) : une sauvegarde plus
+      // récente, un fichier qu'elle ferait ouvrir… Sans code connu, le message
+      // d'un fichier invalide.
+      const key = e instanceof ApiError && e.code ? RESTORE_REFUSALS.get(e.code) : undefined;
+      toast.error(t(key ?? "data.import_error"));
     }
   }
 

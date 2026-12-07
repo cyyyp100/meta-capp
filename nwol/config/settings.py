@@ -18,6 +18,22 @@ def _app_data_dir() -> Path:
         base = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
     return base / "Meta-Capp"
 
+
+def make_private_dir(path: Path) -> None:
+    """Crée `path` lisible par son seul propriétaire, ou resserre un dossier
+    qui existe déjà (no-op sous Windows, où le profil est déjà réservé).
+
+    Le dossier de données tout entier, et non fichier par fichier : la base,
+    mais aussi le journal, les pages rendues, les envois et les copies de
+    sécurité, que d'autres comptes de la machine pouvaient lire sous Linux
+    (`~/.local/share` y est souvent ouvert à tous en lecture, B3)."""
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
+
 # LLM
 # `127.0.0.1` et non `localhost` : Ollama n'écoute que sur l'IPv4 de bouclage.
 # `localhost` essaie d'abord `::1`, et Windows met ~2 s à accepter ce refus (il
@@ -1189,7 +1205,7 @@ PROFILE_ANALYSIS_QUESTION_TOKENS = 60
 # seule) ; en dev -> arborescence du projet (inchangé). [F1]
 if getattr(sys, "frozen", False):
     _DATA_DIR = _app_data_dir()
-    _DATA_DIR.mkdir(parents=True, exist_ok=True)
+    make_private_dir(_DATA_DIR)
     DB_PATH = str(_DATA_DIR / "nwol.db")
     LOG_FILE = str(_DATA_DIR / "logs" / "nwol.log")
     ASSETS_DIR = str(_DATA_DIR / "assets")

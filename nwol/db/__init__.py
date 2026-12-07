@@ -39,6 +39,7 @@ def get_connection() -> sqlite3.Connection:
         # l'être (B1). C'est le seul chemin vers la base, fils de fond compris.
         _check_before_opening(DB_PATH)
         Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+        _create_private(DB_PATH)
         conn = sqlite3.connect(DB_PATH)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
@@ -91,6 +92,20 @@ def _check_before_opening(path: str) -> None:
                 _verified.add(path)
     if reason is not None:
         raise reason.fresh()
+
+
+def _create_private(path: str) -> None:
+    """Une base neuve naît vide en 0600, avant que SQLite l'ouvre : elle n'est
+    jamais lisible par un autre compte, pas même un instant, et SQLite donne ce
+    même mode à ses fichiers `-wal` et `-shm` (B3)."""
+    if path == ":memory:" or path.startswith("file:"):
+        return
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        pass
+    except OSError:
+        pass  # sqlite3.connect dira mieux pourquoi
 
 
 def _harden_db_files() -> None:

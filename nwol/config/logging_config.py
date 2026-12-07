@@ -1,6 +1,7 @@
 # config/logging_config.py
 import logging
 import logging.handlers
+import os
 import pathlib
 import sys
 
@@ -19,6 +20,25 @@ def _formatter(fmt: str, datefmt: str) -> logging.Formatter:
     except Exception:  # pragma: no cover - services/ absent (outillage isolé)
         return logging.Formatter(fmt, datefmt)
     return RedactingFormatter(fmt, datefmt)
+
+
+class PrivateRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """Le journal, lisible par son seul propriétaire, rotations comprises : il
+    porte des noms de fichiers et des titres de documents (B3). Créé en 0600
+    dès son ouverture, et resserré s'il existait déjà ; les fichiers renommés
+    par la rotation gardent ce mode."""
+
+    def _open(self):
+        # O_BINARY sous Windows, comme `open()` : sans lui, chaque fin de
+        # ligne y prendrait un retour chariot de trop.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+        fd = os.open(self.baseFilename, flags, 0o600)
+        if os.name != "nt":
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        return open(fd, self.mode, encoding=self.encoding, errors=self.errors)
 
 
 def setup_logging(debug: bool = False) -> None:
@@ -41,8 +61,8 @@ def setup_logging(debug: bool = False) -> None:
 
     # Fichier avec rotation : c'est lui que « Signaler un problème » exporte.
     try:
-        pathlib.Path(LOG_FILE).parent.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.handlers.RotatingFileHandler(
+        pathlib.Path(LOG_FILE).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        file_handler = PrivateRotatingFileHandler(
             LOG_FILE, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUP_COUNT, encoding="utf-8"
         )
         file_handler.setLevel(logging.DEBUG)

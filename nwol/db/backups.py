@@ -75,6 +75,7 @@ def backup_before_migration(conn: sqlite3.Connection, version: int) -> Path:
     partial: Path | None = None
     try:
         folder.mkdir(mode=0o700, exist_ok=True)
+        _make_private(folder)
         _discard(folder, partial_only=True)
         final = _new_path(folder, version)
         partial = final.with_name(final.name + _PARTIAL)
@@ -157,6 +158,17 @@ def _discard(folder: Path, *, partial_only: bool) -> None:
             path.unlink()
         except OSError:  # pragma: no cover - fichier verrouillé (Windows)
             logger.warning("Copie de la base non effacée : %s", name)
+
+
+def _make_private(folder: Path) -> None:
+    """`mkdir(mode=…)` ne change pas un dossier qui existe déjà : un `backups/`
+    créé avant, ou par un autre programme, est resserré ici (B3)."""
+    if os.name == "nt":
+        return
+    try:
+        os.chmod(folder, 0o700)
+    except OSError:
+        pass
 
 
 def _sync_folder(folder: Path) -> None:
