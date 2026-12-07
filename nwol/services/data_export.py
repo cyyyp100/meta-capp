@@ -43,7 +43,7 @@ from pathlib import Path
 import db
 from config.settings import ASSETS_DIR, LOG_FILE
 from db import DatabaseUnavailable, backups, migrations
-from db.schema import complete_schema, initialize_schema, upgrade_schema
+from db.schema import complete_schema, ensure_default_user, initialize_schema, upgrade_schema
 from db.version import read_schema_version
 from i18n import t
 from utils.paths import (
@@ -316,6 +316,9 @@ def _rebuild(candidate: Path, rebuilt: Path) -> None:
                         f"INSERT INTO main.{_quoted(table)} ({shared}) "
                         f"SELECT {shared} FROM restored.{_quoted(table)}"
                     )
+            # Avant les orphelins : une sauvegarde sans utilisateur par défaut
+            # ferait sinon effacer tout ce qui le référence (17 clés).
+            ensure_default_user(conn)
             orphans = _drop_orphans(conn)
             _keep_counters(conn, counters)
         if orphans:
@@ -334,9 +337,11 @@ def _drop_orphans(conn: sqlite3.Connection) -> int:
     un ancien « Tout effacer » laissait les clés étrangères coupées, et une
     sauvegarde forgée peut en planter exprès. Gardées, elles se rattachaient au
     prochain document qui reprenait l'identifiant. Traitées comme SQLite l'aurait
-    fait à la suppression du parent : ligne effacée (CASCADE), ou référence
-    remise à NULL (SET NULL). Les noms viennent du schéma de l'application."""
-    actions: dict[tuple[str, int], tuple[str, list[str]]] = {}
+    fait à la suppression du parent : ligne effacée (CASCADE et les autres),
+    référence remise à NULL (SET NULL) ou à sa valeur par défaut (SET DEFAULT,
+    `reading_sessions.user_id`). Tout ce qui entre dans les requêtes vient du
+    schéma de l'application : noms, et expression par défaut d'une colonne."""
+    actions: dict[tuple[str, int], str | None] = {}
     done = 0
     for _ in range(_ORPHAN_PASSES):
         found = conn.execute("PRAGMA main.foreign_key_check").fetchall()
@@ -346,17 +351,30 @@ def _drop_orphans(conn: sqlite3.Connection) -> int:
             if rowid is None:  # table WITHOUT ROWID : l'application n'en a pas
                 raise _unusable()
             if (table, fkid) not in actions:
-                rows = [row for row in conn.execute(f"PRAGMA main.foreign_key_list({_quoted(table)})") if row[0] == fkid]
-                on_delete = (rows[0][6] or "").upper() if rows else ""
-                actions[(table, fkid)] = (on_delete, [row[3] for row in rows])
-            on_delete, columns = actions[(table, fkid)]
-            if on_delete == "SET NULL" and columns:
-                cleared = ", ".join(f"{_quoted(c)} = NULL" for c in columns)
-                conn.execute(f"UPDATE main.{_quoted(table)} SET {cleared} WHERE rowid = ?", (rowid,))
+                actions[(table, fkid)] = _orphan_assignments(conn, table, fkid)
+            assignments = actions[(table, fkid)]
+            if assignments:
+                conn.execute(f"UPDATE main.{_quoted(table)} SET {assignments} WHERE rowid = ?", (rowid,))
             else:
                 conn.execute(f"DELETE FROM main.{_quoted(table)} WHERE rowid = ?", (rowid,))
             done += 1
     raise _unusable()
+
+
+def _orphan_assignments(conn: sqlite3.Connection, table: str, fkid: int) -> str | None:
+    """`col = NULL` (SET NULL) ou `col = (défaut)` (SET DEFAULT) pour la clé
+    `fkid` de `table` ; None : la ligne orpheline s'efface."""
+    keys = [row for row in conn.execute(f"PRAGMA main.foreign_key_list({_quoted(table)})") if row[0] == fkid]
+    on_delete = (keys[0][6] or "").upper() if keys else ""
+    columns = [row[3] for row in keys]
+    if not columns or on_delete not in ("SET NULL", "SET DEFAULT"):
+        return None
+    defaults = {row[1]: row[4] for row in conn.execute(f"PRAGMA main.table_info({_quoted(table)})")}
+    parts = []
+    for column in columns:
+        default = defaults.get(column) if on_delete == "SET DEFAULT" else None
+        parts.append(f"{_quoted(column)} = " + (f"({default})" if default is not None else "NULL"))
+    return ", ".join(parts)
 
 
 def _replace_live_database(rebuilt: Path) -> str | None:

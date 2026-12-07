@@ -97,14 +97,14 @@ def test_v35_upgrades_a_populated_v34_database_without_touching_it(fresh_db, mon
     tables et colonnes, ne perd rien, et laisse le profil sur le flux hérité
     (le passage au feuilleton se fait au premier accès, pas en migration)."""
     from db import get_connection, migrations
-    from db.schema import SCHEMA_SQL, _ensure_default_user
+    from db.schema import SCHEMA_SQL, ensure_default_user
 
     conn = get_connection()
     monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 34)
     with conn:
         conn.executescript(SCHEMA_SQL)
         migrations.run_migrations(conn)
-        _ensure_default_user(conn)
+        ensure_default_user(conn)
     assert _schema_version(conn) == 34
     assert "lang_episodes" not in _tables(conn)
     with conn:
@@ -132,14 +132,14 @@ def test_v36_gives_existing_profiles_french_explanations(fresh_db, monkeypatch):
     `explain_lang` arrive avec 'fr' par défaut, et la migration rejouée ne
     change rien."""
     from db import get_connection, migrations
-    from db.schema import SCHEMA_SQL, _ensure_default_user
+    from db.schema import SCHEMA_SQL, ensure_default_user
 
     conn = get_connection()
     monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 35)
     with conn:
         conn.executescript(SCHEMA_SQL)
         migrations.run_migrations(conn)
-        _ensure_default_user(conn)
+        ensure_default_user(conn)
         conn.execute("INSERT INTO lang_profiles (user_id, language, flow, episode_n) VALUES (1, 'espagnol', 'feuilleton', 4)")
     monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 36)
     with conn:
@@ -157,14 +157,14 @@ def test_v38_adds_practice_sessions_without_touching_reading_history(fresh_db, m
     séances de pratique, sa courbe de jauges, les réponses de quiz, et rattache
     `metacog_history` et `session_reflections` — sans rien perdre, rejouable."""
     from db import get_connection, migrations
-    from db.schema import SCHEMA_SQL, _ensure_default_user
+    from db.schema import SCHEMA_SQL, ensure_default_user
 
     conn = get_connection()
     monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 37)
     with conn:
         conn.executescript(SCHEMA_SQL)
         migrations.run_migrations(conn)
-        _ensure_default_user(conn)
+        ensure_default_user(conn)
         conn.execute("INSERT OR IGNORE INTO metacog_profile (user_id) VALUES (1)")
         conn.execute(
             "INSERT INTO metacog_history (user_id, criterion, value_before, value_after, session_score, alpha) "
@@ -192,14 +192,14 @@ def test_v39_spreads_the_old_languages_subject(fresh_db, monkeypatch):
     qu'il nomme, et toute matière écrite autrement que sa clé la rejoint —
     fusion comprise. Rejouée, la migration ne change plus rien."""
     from db import get_connection, migrations
-    from db.schema import SCHEMA_SQL, _ensure_default_user
+    from db.schema import SCHEMA_SQL, ensure_default_user
 
     conn = get_connection()
     monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 38)
     with conn:
         conn.executescript(SCHEMA_SQL)
         migrations.run_migrations(conn)
-        _ensure_default_user(conn)
+        ensure_default_user(conn)
         conn.execute(
             "INSERT INTO quiz_static_questions (question, answer, category) "
             "VALUES ('Que signifie « to borrow » ?', 'Emprunter', 'langues')"
@@ -262,14 +262,14 @@ def test_v40_adds_lessons_writings_and_line_reveals(fresh_db, monkeypatch):
     import sqlite3
 
     from db import get_connection, migrations
-    from db.schema import SCHEMA_SQL, _ensure_default_user
+    from db.schema import SCHEMA_SQL, ensure_default_user
 
     conn = get_connection()
     monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 39)
     with conn:
         conn.executescript(SCHEMA_SQL)
         migrations.run_migrations(conn)
-        _ensure_default_user(conn)
+        ensure_default_user(conn)
         conn.execute("INSERT INTO lang_profiles (user_id, language, flow, episode_n) VALUES (1, 'espagnol', 'feuilleton', 2)")
         conn.execute("INSERT INTO lang_runs (profile_id, mode, plan_json, status, study_date) "
                      "VALUES (1, 'episode', '{}', 'completed', '2026-10-01')")
@@ -312,14 +312,14 @@ def test_v41_keeps_the_subject_and_purges_auto_cards_that_need_the_document(fres
     au document — l'élève l'a voulue telle quelle. Le sas qui la référençait
     n'est pas perdu (`ON DELETE SET NULL`). Rejouable."""
     from db import get_connection, migrations
-    from db.schema import SCHEMA_SQL, _ensure_default_user
+    from db.schema import SCHEMA_SQL, ensure_default_user
 
     conn = get_connection()
     monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 40)
     with conn:
         conn.executescript(SCHEMA_SQL)
         migrations.run_migrations(conn)
-        _ensure_default_user(conn)
+        ensure_default_user(conn)
         cards = {
             "auto_ref": ("When does transfer learning fail, according to the text?", "Always.", "auto"),
             "auto_back_ref": ("Which algorithm is the most stable?", "Reptile, as shown in Table 3.5.", "auto"),
@@ -361,14 +361,14 @@ def test_v42_adds_the_run_intervals_without_touching_the_runs(fresh_db, monkeypa
     from db import get_connection, migrations
     from db import lang_episode_db as store
     from db.lang_db import get_or_create_lang_profile
-    from db.schema import SCHEMA_SQL, _ensure_default_user
+    from db.schema import SCHEMA_SQL, ensure_default_user
 
     conn = get_connection()
     monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 41)
     with conn:
         conn.executescript(SCHEMA_SQL)
         migrations.run_migrations(conn)
-        _ensure_default_user(conn)
+        ensure_default_user(conn)
     profile_id = int(get_or_create_lang_profile(1, "espagnol")["id"])
     run_id = store.create_run(profile_id, mode="episode", plan={"steps": []}, episode_id=None,
                               second_wave_episode_id=None, absence_days=None, study_date="2026-10-11")
@@ -399,14 +399,14 @@ def test_v43_gives_the_lexicon_the_meaning_of_its_lemmas(fresh_db, monkeypatch):
     from db import get_connection, migrations
     from db import lang_episode_db as store
     from db.lang_db import get_or_create_lang_profile
-    from db.schema import SCHEMA_SQL, _ensure_default_user
+    from db.schema import SCHEMA_SQL, ensure_default_user
 
     conn = get_connection()
     monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 42)
     with conn:
         conn.executescript(SCHEMA_SQL)
         migrations.run_migrations(conn)
-        _ensure_default_user(conn)
+        ensure_default_user(conn)
     profile_id = int(get_or_create_lang_profile(1, "espagnol")["id"])
     with conn:
         conn.execute(
@@ -437,14 +437,14 @@ def test_v44_adds_the_bookmark_without_converting_positions(fresh_db, monkeypatc
     repère qu'il n'a pas choisi. Rejouable."""
     from db import get_connection, migrations
     from db.documents import get_document, set_bookmark_page, update_last_page, upsert_document
-    from db.schema import SCHEMA_SQL, _ensure_default_user
+    from db.schema import SCHEMA_SQL, ensure_default_user
 
     conn = get_connection()
     monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 43)
     with conn:
         conn.executescript(SCHEMA_SQL)
         migrations.run_migrations(conn)
-        _ensure_default_user(conn)
+        ensure_default_user(conn)
     doc_id = upsert_document("/tmp/cours.pdf", "cours.pdf", 40, "pdfium_scroll", False)
     update_last_page(doc_id, 12)
 
@@ -471,14 +471,14 @@ def test_v45_labels_the_highlights_by_their_old_color(fresh_db, monkeypatch):
     from config.settings import ANNOTATION_PRESETS
     from db import get_connection, migrations
     from db.documents import delete_document, upsert_document
-    from db.schema import SCHEMA_SQL, _ensure_default_user
+    from db.schema import SCHEMA_SQL, ensure_default_user
 
     conn = get_connection()
     monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 44)
     with conn:
         conn.executescript(SCHEMA_SQL)
         migrations.run_migrations(conn)
-        _ensure_default_user(conn)
+        ensure_default_user(conn)
     doc_id = upsert_document("/tmp/cours.pdf", "cours.pdf", 40, "pdfium_scroll", False)
     with conn:
         for color, quote in (("key", "clé"), ("explain", "explication"), ("reference", "référence"), ("odd", "?")):
@@ -526,7 +526,7 @@ def test_v46_keeps_open_sessions_open_and_closed_ones_finalized(fresh_db, monkey
     pas l'historique ; l'ouverte reste ouverte, à clore au démarrage. Rejouable."""
     from db import get_connection, migrations
     from db.documents import upsert_document
-    from db.schema import SCHEMA_SQL, _ensure_default_user
+    from db.schema import SCHEMA_SQL, ensure_default_user
     from db.sessions import end_session, get_session, start_session
 
     conn = get_connection()
@@ -534,7 +534,7 @@ def test_v46_keeps_open_sessions_open_and_closed_ones_finalized(fresh_db, monkey
     with conn:
         conn.executescript(SCHEMA_SQL)
         migrations.run_migrations(conn)
-        _ensure_default_user(conn)
+        ensure_default_user(conn)
     doc_id = upsert_document("/tmp/cours.pdf", "cours.pdf", 40, "pdfium_scroll", False)
     closed = start_session(doc_id)
     end_session(closed, duration_s=600)
@@ -557,14 +557,14 @@ def test_v47_adds_flashcard_checks_and_keeps_the_cards(fresh_db, monkeypatch):
     from db import get_connection, migrations
     from db.flashcard_checks import get_check, save_check
     from db.flashcards import delete_flashcard, get_flashcard, save_flashcard
-    from db.schema import SCHEMA_SQL, _ensure_default_user
+    from db.schema import SCHEMA_SQL, ensure_default_user
 
     conn = get_connection()
     monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 46)
     with conn:
         conn.executescript(SCHEMA_SQL)
         migrations.run_migrations(conn)
-        _ensure_default_user(conn)
+        ensure_default_user(conn)
     card = save_flashcard(1, None, "Que vaut P(B) ?", "La probabilité totale de l'indice.", source="manual")
 
     monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 47)

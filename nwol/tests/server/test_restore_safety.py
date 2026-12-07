@@ -516,6 +516,32 @@ def test_orphan_rows_are_dropped_or_detached(client, tmp_path):
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+def test_orphans_follow_the_schema_and_never_wipe_the_learner(client, tmp_path):
+    """SET DEFAULT (`reading_sessions.user_id`) remet la valeur par défaut au
+    lieu d'effacer la séance ; et une sauvegarde sans utilisateur par défaut ne
+    fait pas effacer tout ce qui le référence (17 clés étrangères)."""
+    import db
+
+    backup = _export(client, tmp_path)
+    content = _forge(
+        backup,
+        script="""
+            PRAGMA foreign_keys=OFF;
+            INSERT INTO documents (id, path, filename, page_count) VALUES (5, '/absent/cours.pdf', 'cours.pdf', 3);
+            INSERT INTO reading_sessions (document_id, user_id) VALUES (5, 7);
+            INSERT INTO flashcards (user_id, front, back) VALUES (1, 'Recto', 'Verso');
+            DELETE FROM metacog_profile;
+            DELETE FROM user;
+        """,
+    )
+    assert client.post("/api/data/import", content=content).status_code == 200
+    conn = db.get_connection()
+    assert [tuple(row) for row in conn.execute("SELECT document_id, user_id FROM reading_sessions")] == [(5, 1)]
+    assert conn.execute("SELECT front FROM flashcards").fetchall()[0][0] == "Recto"
+    assert conn.execute("SELECT COUNT(*) FROM user WHERE id = 1").fetchone()[0] == 1
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
 def test_a_restore_never_gives_an_identifier_twice(client, tmp_path):
     """Compteurs de la sauvegarde ET de la base en service, au plus haut : ni
     un document supprimé de la sauvegarde, ni un document de la base remplacée

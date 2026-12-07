@@ -406,7 +406,7 @@ def complete_schema(conn: sqlite3.Connection) -> None:
     les données de référence passent par elle."""
     upgrade_schema(conn)
     with conn:
-        _ensure_default_user(conn)
+        ensure_default_user(conn)
     from db.quiz_questions import seed_static_questions
     seed_static_questions()
     from db.lang_db import seed_session_types
@@ -424,7 +424,11 @@ def _needs_backup(conn, current: int | None, target: int) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' LIMIT 1").fetchone() is not None
 
 
-def _ensure_default_user(conn) -> None:
+def ensure_default_user(conn) -> None:
+    """L'utilisateur par défaut et son profil, s'ils manquent. Aussi posé dans la
+    base reconstruite d'une restauration (services/data_export), avant le
+    nettoyage des lignes orphelines : sans lui, tout ce qui le référence le
+    serait."""
     conn.execute(
         "INSERT OR IGNORE INTO user (id, name) VALUES (1, ?)",
         ("Utilisateur",),
