@@ -259,7 +259,6 @@ def test_the_safety_copy_is_never_readable_by_other_accounts(client, tmp_path):
     """Observé PENDANT la copie (`VACUUM INTO`), et pas seulement après :
     SQLite créait le fichier en 0644, resserré à 0600 une fois rempli."""
     import db
-    from server.security import import_path_allowed
     from services import data_export
 
     _insert_document(str(tmp_path / "absent.pdf"))
@@ -279,7 +278,7 @@ def test_the_safety_copy_is_never_readable_by_other_accounts(client, tmp_path):
     old_umask = os.umask(0o022)
     conn.set_progress_handler(watch, 200)
     try:
-        data_export.import_db(content, path_allowed=import_path_allowed)
+        data_export.import_db(content)
     finally:
         conn.set_progress_handler(None, 1)
         os.umask(old_umask)
@@ -292,18 +291,77 @@ def test_the_safety_copy_is_never_readable_by_other_accounts(client, tmp_path):
 # ── Pistes : chemins restaurés (UNC sous Windows, fichiers hors S2) ────────────
 
 
+NETWORK_PATHS = [
+    r"\\attacker.example\s\cours.pdf",
+    "//attacker.example/s/cours.pdf",
+    r"\\?\UNC\attacker.example\s\cours.pdf",
+    r"\??\UNC\attacker.example\s\cours.pdf",
+    r"\\.\pipe\cours",
+    "/\\attacker.example\\s\\cours.pdf",
+]
+
+
+@pytest.mark.parametrize("forged", NETWORK_PATHS)
+def test_a_restored_network_path_is_kept_but_never_examined(client, tmp_path, monkeypatch, forged):
+    """Sous Windows, examiner `\\hôte\…` (stat, realpath) contacte l'hôte avec
+    les identifiants de l'utilisateur. Un vrai document peut être sur un partage
+    (Fichier ▸ Ouvrir ne passe pas par S2) : il est gardé, mais marqué, et
+    l'application ne l'examine plus, ni à la restauration ni en listant."""
+    from utils.paths import is_network_path
+
+    backup = _export(client, tmp_path)
+    content = _forge(
+        backup,
+        sql="INSERT INTO documents (path, filename, page_count) VALUES (?, 'cours.pdf', 1)",
+        params=(forged,),
+    )
+    real_stat, real_realpath = os.stat, os.path.realpath
+
+    def guarded_stat(path, *args, **kwargs):
+        assert not is_network_path(os.fspath(path)), f"chemin réseau examiné : {path!r}"
+        return real_stat(path, *args, **kwargs)
+
+    def guarded_realpath(path, *args, **kwargs):
+        assert not is_network_path(os.fspath(path)), f"chemin réseau résolu : {path!r}"
+        return real_realpath(path, *args, **kwargs)
+
+    # Contexte local : `monkeypatch.undo()` défairait aussi l'isolement de la
+    # base posé par la fixture `client`.
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "stat", guarded_stat)
+        patched.setattr(os.path, "realpath", guarded_realpath)
+        res = client.post("/api/data/import", content=content)
+        assert res.status_code == 200
+        assert res.json()["unverified_documents"] == 1
+        docs = client.get("/api/library/documents").json()
+    assert [doc["file_missing"] for doc in docs] == [True]
+
+
+def test_reopening_a_marked_document_gives_it_back_its_history(client, tmp_path, make_pdf):
+    """Rouvrir le fichier (Fichier ▸ Ouvrir un document, même contenu) relie le
+    document marqué à son chemin, au lieu d'en créer un doublon vierge."""
+    from services.orchestrator import import_pdf
+    from services.relink import file_digest
+
+    pdf = Path(make_pdf(tmp_path / "partage.pdf", ["Cours rangé sur le partage."]))
+    backup = _export(client, tmp_path)
+    content = _forge(
+        backup,
+        sql="INSERT INTO documents (id, path, filename, page_count, content_hash) VALUES (31, ?, 'partage.pdf', 1, ?)",
+        params=(r"\\serveur\partage\partage.pdf", file_digest(str(pdf))),
+    )
+    assert client.post("/api/data/import", content=content).json()["unverified_documents"] == 1
+    assert import_pdf(str(pdf))["id"] == 31
+    docs = client.get("/api/library/documents").json()
+    assert [(doc["id"], doc["file_missing"]) for doc in docs] == [(31, False)]
+
+
 @pytest.mark.parametrize(
-    "forged",
-    [
-        r"\\attacker.example\s\cours.pdf",
-        "//attacker.example/s/cours.pdf",
-        r"\\?\UNC\attacker.example\s\cours.pdf",
-        r"\??\UNC\attacker.example\s\cours.pdf",
-        r"\\.\pipe\cours",
-        "/\\attacker.example\\s\\cours.pdf",
-    ],
+    "forged", ["../../../../../../etc/hosts", "cours.pdf", r"\Windows\win.ini", "C:cours.pdf"]
 )
-def test_a_backup_with_a_network_path_is_refused(client, tmp_path, forged):
+def test_a_backup_with_a_relative_path_is_refused(client, tmp_path, forged):
+    """Un chemin absolu sur aucun système se lirait par rapport au dossier
+    courant du serveur ; l'application n'en écrit jamais (run-3, relecture)."""
     _insert_document(str(tmp_path / "absent.pdf"), "mon-cours.pdf")
     backup = _export(client, tmp_path)
     content = _forge(
@@ -317,28 +375,42 @@ def test_a_backup_with_a_network_path_is_refused(client, tmp_path, forged):
     assert _filenames() == ["mon-cours.pdf"]
 
 
-def test_a_backup_pointing_at_a_file_the_app_would_not_import_is_refused(client, tmp_path, make_pdf):
-    """Présent sur le disque, mais ni PDF ni code, ou hors des dossiers
-    autorisés (S2) : l'application ne l'aurait jamais importé."""
+def test_a_backup_pointing_at_something_that_is_not_a_document_is_refused(client, tmp_path):
+    """Présent sur le disque, mais ni PDF ni fichier de code, ou un dossier :
+    l'application n'en a jamais ouvert de tel."""
     not_a_document = tmp_path / "cles.bin"
     not_a_document.write_bytes(b"\x00secret")
-    targets = [not_a_document]
+    folder = tmp_path / "dossier.pdf"
+    folder.mkdir()
+    for target in (not_a_document, folder):
+        backup = _export(client, tmp_path, name=f"{target.stem}.db")
+        content = _forge(
+            backup,
+            sql="INSERT INTO documents (path, filename, page_count) VALUES (?, 'cours.pdf', 1)",
+            params=(str(target),),
+        )
+        res = client.post("/api/data/import", content=content)
+        assert res.status_code == 400, target
+        assert res.json()["code"] == "backup_unsafe_path"
+
+
+def test_a_document_outside_the_home_folder_is_kept(client, tmp_path, make_pdf, monkeypatch):
+    """Fichier ▸ Ouvrir un document et la ligne de commande importent sans la
+    garde S2 : un PDF sur une clé USB ou sur `D:\\` est un vrai document, et sa
+    sauvegarde doit se restaurer (relecture invariants-reviewer)."""
+    monkeypatch.delenv("NWOL_IMPORT_ROOTS", raising=False)
     elsewhere = Path(tempfile.mkdtemp())
     try:
-        # Hors du dossier personnel, s'il en existe un ici (sous Windows, le
-        # dossier temporaire est DANS le dossier personnel).
-        if not elsewhere.resolve().is_relative_to(Path.home().resolve()):
-            targets.append(Path(make_pdf(elsewhere / "ailleurs.pdf", ["Hors des racines."])))
-        for target in targets:
-            backup = _export(client, tmp_path, name=f"{target.stem}.db")
-            content = _forge(
-                backup,
-                sql="INSERT INTO documents (path, filename, page_count) VALUES (?, 'cours.pdf', 1)",
-                params=(str(target),),
-            )
-            res = client.post("/api/data/import", content=content)
-            assert res.status_code == 400, target
-            assert res.json()["code"] == "backup_unsafe_path"
+        pdf = Path(make_pdf(elsewhere / "cle-usb.pdf", ["Hors du dossier personnel."]))
+        backup = _export(client, tmp_path)
+        content = _forge(
+            backup,
+            sql="INSERT INTO documents (path, filename, page_count) VALUES (?, 'cle-usb.pdf', 1)",
+            params=(str(pdf),),
+        )
+        assert client.post("/api/data/import", content=content).status_code == 200
+        docs = client.get("/api/library/documents").json()
+        assert [(doc["filename"], doc["file_missing"]) for doc in docs] == [("cle-usb.pdf", False)]
     finally:
         shutil.rmtree(elsewhere, ignore_errors=True)
 
@@ -402,6 +474,108 @@ def test_network_paths_are_recognised_by_their_text(path, network):
     from utils.paths import is_network_path
 
     assert is_network_path(path) is network
+
+
+def test_object_types_written_by_hand_are_refused(client, tmp_path):
+    """SQLite accepte `TRIGGER` ou `TABLE` écrits d'une autre casse dans
+    `sqlite_master` ; les gardes, qui comparent en minuscules, ne les voyaient
+    pas : le trigger survivait, une table virtuelle passait (relecture /security-review)."""
+    backup = _export(client, tmp_path)
+    _forge(backup, script="CREATE TRIGGER t BEFORE INSERT ON user BEGIN SELECT 1; END;")
+    content = _forge(
+        backup,
+        script="""
+            PRAGMA writable_schema=ON;
+            UPDATE sqlite_master SET type = 'TRIGGER' WHERE type = 'trigger';
+            PRAGMA writable_schema=OFF;
+        """,
+    )
+    res = client.post("/api/data/import", content=content)
+    assert res.status_code == 400
+    assert res.json()["code"] == "backup_unusable"
+
+
+def test_orphan_rows_are_dropped_or_detached(client, tmp_path):
+    """Une ligne qui désigne un document absent se rattachait au prochain
+    document qui reprenait son identifiant. Traitée comme SQLite l'aurait fait :
+    chapitre effacé (CASCADE), flashcard gardée mais détachée (SET NULL)."""
+    import db
+
+    backup = _export(client, tmp_path)
+    content = _forge(
+        backup,
+        script="""
+            INSERT INTO chapters (document_id, title, page_start) VALUES (999, 'Chapitre planté', 1);
+            INSERT INTO flashcards (user_id, document_id, front, back) VALUES (1, 999, 'Recto', 'Verso');
+        """,
+    )
+    assert client.post("/api/data/import", content=content).status_code == 200
+    conn = db.get_connection()
+    assert conn.execute("SELECT COUNT(*) FROM chapters").fetchone()[0] == 0
+    assert [tuple(row) for row in conn.execute("SELECT front, document_id FROM flashcards")] == [("Recto", None)]
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_a_restore_never_gives_an_identifier_twice(client, tmp_path):
+    """Compteurs de la sauvegarde ET de la base en service, au plus haut : ni
+    un document supprimé de la sauvegarde, ni un document de la base remplacée
+    ne revoient leur identifiant."""
+    import db
+
+    backup = _export(client, tmp_path)
+    content = _forge(backup, sql="INSERT OR REPLACE INTO sqlite_sequence (name, seq) VALUES ('documents', 50)")
+    conn = db.get_connection()
+    with conn:
+        conn.execute("UPDATE sqlite_sequence SET seq = 80 WHERE name = 'documents'")
+        if conn.execute("SELECT changes()").fetchone()[0] == 0:
+            conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('documents', 80)")
+    assert client.post("/api/data/import", content=content).status_code == 200
+    assert _insert_document(str(tmp_path / "nouveau.pdf"), "nouveau.pdf") > 80
+
+
+def test_a_safety_copy_that_cannot_be_made_stops_the_restore(client, tmp_path, monkeypatch):
+    from db import backups
+
+    _insert_document(str(tmp_path / "avant.pdf"), "avant.pdf")
+    content = _forge(_export(client, tmp_path), sql="UPDATE documents SET filename = 'restaure.pdf'")
+
+    def disk_full(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(backups, "write_private_copy", disk_full)
+    res = client.post("/api/data/import", content=content)
+    assert res.status_code == 400
+    assert res.json()["code"] == "backup_safety_failed"
+    assert _filenames() == ["avant.pdf"]
+
+
+def test_a_restore_whose_rollback_fails_closes_the_database(client, tmp_path, monkeypatch):
+    """Ni la base restaurée, complète, ni l'ancienne : l'application ne sert
+    plus rien jusqu'au prochain démarrage, au lieu d'une base à moitié prête."""
+    from db import quiz_questions
+    from services import data_export
+
+    content = _export(client, tmp_path).read_bytes()
+
+    def disk_full() -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    real_swap = data_export._swap
+    calls: list[Path] = []
+
+    def swap_once(source, live):
+        calls.append(Path(source))
+        if len(calls) > 1:
+            raise sqlite3.OperationalError("disk I/O error")
+        real_swap(source, live)
+
+    monkeypatch.setattr(quiz_questions, "seed_static_questions", disk_full)
+    monkeypatch.setattr(data_export, "_swap", swap_once)
+    res = client.post("/api/data/import", content=content)
+    assert res.status_code == 400
+    assert res.json()["code"] == "backup_not_recovered"
+    assert client.get("/api/health/database").json()["state"] == "unavailable"
+    assert client.get("/api/library/documents").status_code == 503
 
 
 # ── Piste : « Tout effacer » bloqué, ou incomplet, par une base restaurée ──────

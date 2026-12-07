@@ -56,8 +56,12 @@ export function DataSection() {
     });
     if (!ok) return;
     try {
-      await api.importDb(await file.arrayBuffer());
+      const result = await api.importDb(await file.arrayBuffer());
       toast.success(t("data.import_done"));
+      // Des documents sur un partage réseau : gardés, mais Meta-Capp ne les
+      // ouvre plus de lui-même (B3). Les rouvrir leur rend leur chemin.
+      const unverified = result.unverified_documents ?? 0;
+      if (unverified > 0) toast.info(t("data.import_unverified", { n: unverified }));
     } catch (e) {
       // Le serveur dit pourquoi il refuse (B1, B3) : une sauvegarde plus
       // récente, un fichier qu'elle ferait ouvrir… Sans code connu, le message

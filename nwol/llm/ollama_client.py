@@ -343,6 +343,14 @@ def cancel_pending_generations(domain: str = "default") -> None:
     logger.info("Génération LLM annulée (domaine=%s, token=%s)", domain, token)
 
 
+def cancel_all_generations() -> None:
+    """Toutes les tâches, de tous les domaines : la base vient d'être remplacée
+    (restauration, « Tout effacer », services/data_export), et chacune portait
+    sur l'ancienne."""
+    for domain in list(_generation_tokens):
+        cancel_pending_generations(domain)
+
+
 def _abort_inflight_generation(domain: str = "default") -> None:
     with _INFLIGHT_LOCK:
         conn = _inflight["conn"]

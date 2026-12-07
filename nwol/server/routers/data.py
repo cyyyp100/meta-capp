@@ -14,7 +14,6 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from i18n import t
-from server.security import import_path_allowed
 from services import data_export
 
 router = APIRouter(prefix="/data", tags=["data"])
@@ -65,11 +64,11 @@ async def import_db(request: Request) -> dict | JSONResponse:
     async for chunk in request.stream():
         content += chunk
         if len(content) > data_export.MAX_IMPORT_BYTES:
-            return _refused(data_export.RestoreRefused("backup_size", "data.import_size"))
+            return _refused(data_export.too_large())
     try:
         # Vérifier, migrer et recopier une base prend du temps (B3) : hors de
         # la boucle d'événements, que le reste de l'API continue de servir.
-        return await run_in_threadpool(data_export.import_db, content, path_allowed=import_path_allowed)
+        return await run_in_threadpool(data_export.import_db, content)
     except data_export.RestoreRefused as exc:
         return _refused(exc)
 

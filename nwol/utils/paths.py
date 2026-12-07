@@ -6,13 +6,19 @@
 # restaurée par exemple, se classe donc d'abord ici, par son seul texte.
 from __future__ import annotations
 
-import os
 import re
 
 # `\\?\C:\…` : un chemin local long, que `realpath` peut rendre sous Windows
 # au-delà de 260 caractères. C'est le seul préfixe `\\` qui reste sur la machine.
 _LOCAL_LONG_PATH = re.compile(r"\\\\\?\\[A-Za-z]:\\")
-_WINDOWS_DRIVE_PATH = re.compile(r"[A-Za-z]:\\")
+_DRIVE_ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]")
+
+# Le chemin d'un document qu'une restauration garde SANS Y TOUCHER (B3) : un
+# chemin réseau, que l'application n'ouvre plus d'elle-même. `documents.path`
+# reçoit ce préfixe, qu'aucun chemin enregistré ne porte (« < » est interdit
+# dans un nom sous Windows, et ailleurs tout chemin enregistré est absolu). Le
+# document s'affiche introuvable ; le rouvrir lui rend un vrai chemin.
+UNVERIFIED_MARK = "<unverified>"
 
 
 def _backslashed(path: str) -> str:
@@ -22,11 +28,7 @@ def _backslashed(path: str) -> str:
 def is_network_path(path: object) -> bool:
     """Un chemin réseau ou de périphérique, quelle que soit son écriture :
     `\\\\hôte\\partage`, `//hôte/partage`, `\\\\?\\UNC\\…`, `\\\\.\\pipe\\…`,
-    `\\??\\…`.
-
-    Vaut pour tous les systèmes : un document importé ne vient jamais d'un
-    partage réseau (la garde S2 confine aux dossiers de l'utilisateur), quelle
-    que soit la machine qui a écrit le chemin."""
+    `\\??\\…`. Vaut pour tous les systèmes."""
     if not isinstance(path, str):
         return False
     head = _backslashed(path)
@@ -35,15 +37,29 @@ def is_network_path(path: object) -> bool:
     return head.startswith("\\\\") or head.startswith("\\??\\")
 
 
-def is_local_absolute(path: object) -> bool:
-    """Un chemin absolu de CE système, hors réseau.
+def is_absolute_anywhere(path: object) -> bool:
+    """Un chemin absolu sur au moins un système (`/…` sous macOS et Linux,
+    `C:\\…` sous Windows), hors réseau.
 
-    Faux pour le chemin d'un autre système (`C:\\…` sous macOS, `/Users/…` sous
-    Windows) : une base restaurée depuis une autre machine en porte, qui ne
-    désignent rien ici."""
+    Une sauvegarde d'une autre machine porte les chemins absolus de SON
+    système. Un chemin relatif (`../x`, `\\x`, `C:x`), lui, n'est jamais écrit
+    par l'application, qui enregistre des chemins résolus : il se lirait par
+    rapport au dossier courant du serveur."""
     if not isinstance(path, str) or not path or "\x00" in path or is_network_path(path):
         return False
-    if os.name == "nt":
-        head = path.replace("/", "\\")
-        return bool(_WINDOWS_DRIVE_PATH.match(head) or _LOCAL_LONG_PATH.match(head))
-    return path.startswith("/")
+    return path.startswith("/") or bool(
+        _DRIVE_ABSOLUTE.match(path) or _LOCAL_LONG_PATH.match(path.replace("/", "\\"))
+    )
+
+
+def mark_unverified(path: str) -> str:
+    return UNVERIFIED_MARK + path
+
+
+def is_unverified(path: object) -> bool:
+    return isinstance(path, str) and path.startswith(UNVERIFIED_MARK)
+
+
+def unverified_original(path: str) -> str:
+    """Le chemin d'origine d'un document marqué : de quoi dire où il était."""
+    return path[len(UNVERIFIED_MARK):] if is_unverified(path) else path
