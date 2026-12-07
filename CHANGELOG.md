@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.8] — 2026-12-06
+
+### Security
+
+- Build tooling: `cross-spawn` 7.1.2 and `minimatch` 11.0.10 (GHSA-ghv9-86vm-4v8m,
+  GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f, GHSA-g3hv-75wg-m249,
+  GHSA-c859-jr93-m5j4). Development dependencies only: nothing reaches the app.
+
 ### Added
 
 - **Data saved by a newer version is never touched.** If your data folder was
@@ -627,7 +635,10 @@ Tagged, never published: see 0.2.7.
   audited by `pip-audit`): a release no longer depends on whatever version PyPI
   serves that day.
 
-[Unreleased]: https://github.com/cyyyp100/meta-capp/compare/v0.2.5...HEAD
+[Unreleased]: https://github.com/cyyyp100/meta-capp/compare/v0.2.8...HEAD
+[0.2.8]: https://github.com/cyyyp100/meta-capp/compare/v0.2.7...v0.2.8
+[0.2.7]: https://github.com/cyyyp100/meta-capp/compare/v0.2.5...v0.2.7
+[0.2.6]: https://github.com/cyyyp100/meta-capp/releases/tag/v0.2.6
 [0.2.5]: https://github.com/cyyyp100/meta-capp/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/cyyyp100/meta-capp/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/cyyyp100/meta-capp/compare/v0.2.2...v0.2.3
