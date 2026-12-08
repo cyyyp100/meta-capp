@@ -94,7 +94,9 @@ def _page_image_paths(doc_id: int, page: int) -> list[str]:
         return []
     if _served_as_text_blocks(doc_id, page):
         return []
-    path = _safe(lambda: library.render_page(doc_id, page, _ASSISTANT_IMAGE_ZOOM), None)
+    # Un document marqué lent par PDFium (B5) n'est pas rendu pour le modèle :
+    # le rendu tiendrait le verrou moteur ET la file LLM. Le texte suffit.
+    path = _safe(lambda: library.render_page(doc_id, page, _ASSISTANT_IMAGE_ZOOM, skip_if_slow=True), None)
     return [path] if path else []
 
 

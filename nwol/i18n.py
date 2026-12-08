@@ -143,6 +143,7 @@ STRINGS: dict[str, dict[str, str]] = {
         # « Localiser le fichier » (services/relink) : refus traduits, renvoyés
         # tels quels par le serveur et affichés par l'interface.
         "library.file_missing": "Fichier introuvable : il a été déplacé, renommé ou supprimé depuis l'import.",
+        "library.pdf_busy": "Un autre document occupe le moteur PDF : la page s'affichera dans un instant.",
         # Base refusée (server/database_guard) et restauration refusée
         # (services/data_export) : la base n'a pas été touchée.
         "db.unavailable": "Meta-Capp ne peut pas ouvrir tes données : rien n'a été modifié.",
@@ -391,6 +392,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "annotations.error.rects": "Invalid highlight area.",
         "annotations.error.position": "Invalid sticky note position.",
         "library.file_missing": "File not found: it was moved, renamed or deleted since the import.",
+        "library.pdf_busy": "Another document is keeping the PDF engine busy: the page will show in a moment.",
         "db.unavailable": "Meta-Capp cannot open your data: nothing was changed.",
         "db.restore_unfinished": (
             "The restore stopped halfway: restart Meta-Capp to finish it. "

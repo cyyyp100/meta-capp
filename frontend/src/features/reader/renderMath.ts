@@ -1,6 +1,8 @@
 import katex from "katex";
 import "katex/dist/katex.min.css";
 
+import { MATH_FORMULA_MAX_CHARS, MATH_MAX_EXPAND } from "../../config/limits";
+
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -51,15 +53,19 @@ export function splitMath(text: string): MathSegment[] {
     buffer = "";
     segments.push({ kind, value, raw });
   };
+  const find = nextOccurrence(text);
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
     const next = text[i + 1];
     if (ch === "\\" && (next === "[" || next === "(")) {
       const close = next === "[" ? "\\]" : "\\)";
-      const end = text.indexOf(close, i + 2);
-      const body = end > i + 2 ? text.slice(i + 2, end) : "";
-      if (body.trim() && (next === "[" || !body.includes("\n"))) {
+      const end = find(close, i + 2);
+      // Une formule en ligne tient sur une ligne : le saut de ligne suivant est
+      // cherché, jamais le corps recopié pour le savoir.
+      const oneLine = next === "[" || find("\n", i + 2) === -1 || find("\n", i + 2) > end;
+      const body = end > i + 2 && oneLine ? text.slice(i + 2, end) : "";
+      if (body.trim()) {
         push(next === "[" ? "display" : "inline", body, text.slice(i, end + 2));
         i = end + 2;
         continue;
@@ -71,7 +77,7 @@ export function splitMath(text: string): MathSegment[] {
       continue;
     }
     if (ch === "$" && next === "$") {
-      const end = text.indexOf("$$", i + 2);
+      const end = find("$$", i + 2);
       if (end > i + 2 && text.slice(i + 2, end).trim()) {
         push("display", text.slice(i + 2, end), text.slice(i, end + 2));
         i = end + 2;
@@ -96,6 +102,23 @@ export function splitMath(text: string): MathSegment[] {
   return segments;
 }
 
+/**
+ * `find(needle, from)` : `text.indexOf(needle, from)`, mémorisé par motif pour
+ * des `from` croissants. Un `\(` sans fermeture relisait tout le reste du texte,
+ * et autant de fois qu'il y a de `\(` : quadratique (B5). La réponse d'une
+ * recherche reste juste tant que `from` ne dépasse pas l'occurrence trouvée.
+ */
+function nextOccurrence(text: string): (needle: string, from: number) => number {
+  const last = new Map<string, { from: number; at: number }>();
+  return (needle, from) => {
+    const known = last.get(needle);
+    if (known && from >= known.from && (known.at === -1 || known.at >= from)) return known.at;
+    const at = text.indexOf(needle, from);
+    last.set(needle, { from, at });
+    return at;
+  };
+}
+
 /** Indice du `$` qui ferme la formule ouverte en `start`, ou -1 (règle pandoc). */
 function inlineMathEnd(text: string, start: number): number {
   const first = text[start + 1];
@@ -115,10 +138,33 @@ function inlineMathEnd(text: string, start: number): number {
   return -1;
 }
 
-/** Une formule en HTML KaTeX (trust=false : aucun lien ni attribut actif). */
+// Une formule qui DÉFINIT une macro n'est jamais confiée à KaTeX (B5). Son
+// `maxExpand` compte les expansions, pas ce qu'elles produisent : une chaîne de
+// macros qui doublent leur argument tient en 300 caractères et gelait la
+// fenêtre plusieurs secondes (mesuré : 2,4 s pour 16 étages, ×4 par étage), à
+// chaque affichage du résumé, de la carte ou du passage qui la porte. Aucune
+// formule d'un cours n'en définit ; les macros de KaTeX, elles, restent.
+const MACRO_DEFINITION_RE =
+  /\\(?:[egx]?def|let|futurelet|global|long|outer|(?:re)?newcommand|providecommand|(?:re)?newenvironment)(?![A-Za-z])/;
+
+/** La formule est-elle confiée à KaTeX ? (longueur et définitions de macros) */
+export function texIsRenderable(tex: string): boolean {
+  return tex.length <= MATH_FORMULA_MAX_CHARS && !MACRO_DEFINITION_RE.test(tex);
+}
+
+/**
+ * Une formule en HTML KaTeX (trust=false : aucun lien ni attribut actif). Trop
+ * longue ou définissant une macro (`texIsRenderable`), elle s'affiche telle
+ * qu'écrite, échappée.
+ */
 export function renderTex(segment: MathSegment): string {
+  if (!texIsRenderable(segment.value)) return escapeHtml(segment.raw);
   try {
-    return katex.renderToString(segment.value, { throwOnError: false, displayMode: segment.kind === "display" });
+    return katex.renderToString(segment.value, {
+      throwOnError: false,
+      displayMode: segment.kind === "display",
+      maxExpand: MATH_MAX_EXPAND,
+    });
   } catch {
     return escapeHtml(segment.raw);
   }

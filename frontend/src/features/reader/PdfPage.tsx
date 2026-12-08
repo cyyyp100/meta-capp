@@ -14,6 +14,11 @@ export const ZONE_PAD_PTS = 4;
 // Marge du cache de rappel libre : couvre jambages et interlignes, sinon les
 // hampes des lignes voisines laissent deviner le passage.
 const MASK_PAD_PTS = 2.5;
+// Une image de page refusée (503, moteur PDF occupé) est redemandée au plus 3
+// fois, après 1,5 s, 3 s puis 4,5 s : le temps qu'un autre document libère le
+// moteur, ou que le serveur rende la main (`PDFIUM_LOCK_WAIT_S`).
+const PAGE_IMAGE_RETRIES = 3;
+const PAGE_IMAGE_RETRY_MS = 1500;
 
 /** Surlignage mémorisé d'une page, prêt à dessiner (rects fusionnés par ligne,
  *  couleur et nom de l'étiquette résolus). */
@@ -175,6 +180,15 @@ export const PdfPage = memo(function PdfPage({
   // pas chargée ET décodée : changer `src` directement vidait la page le temps
   // du chargement, un flash blanc à chaque palier de zoom.
   const [shown, setShown] = useState(src);
+  // Image refusée (503 : un autre document occupe le moteur PDF, B5) : elle est
+  // redemandée un peu plus tard, quelques fois, sous une adresse neuve — le
+  // navigateur ne relance pas une `src` inchangée. Le compte suit l'adresse
+  // affichée : une nouvelle résolution repart de zéro.
+  const [retries, setRetries] = useState({ src: shown, n: 0 });
+  const retry = retries.src === shown ? retries.n : 0;
+  const retryTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(retryTimer.current), []);
+  const imageSrc = retry ? `${shown}&retry=${retry}` : shown;
   // Seule une page dont l'image est chargée précharge la nouvelle résolution.
   // Les autres prennent directement la nouvelle adresse, et une page éloignée
   // de la vue ne la chargera qu'en s'approchant.
@@ -259,12 +273,21 @@ export const PdfPage = memo(function PdfPage({
           décide. */}
       {near ? (
         <img
-          src={shown}
+          src={imageSrc}
           alt={`Page ${page}`}
           decoding="async"
           draggable={false}
           onLoad={() => {
             loadedRef.current = true;
+          }}
+          onError={() => {
+            if (retry >= PAGE_IMAGE_RETRIES) return;
+            const src = shown;
+            window.clearTimeout(retryTimer.current);
+            retryTimer.current = window.setTimeout(
+              () => setRetries({ src, n: retry + 1 }),
+              PAGE_IMAGE_RETRY_MS * (retry + 1),
+            );
           }}
           style={{
             width: "100%",

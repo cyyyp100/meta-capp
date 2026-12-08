@@ -27,6 +27,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - on Linux, the local server refuses connections opened by another account, and
     nothing is sent to an Ollama run by another account. On macOS and Windows, an
     Ollama started by another account is not detected (see `SECURITY.md`).
+- **A malicious PDF can no longer hold up the whole app.** A PDF built to keep the
+  PDF engine busy (a 3 KB file could keep it busy for more than 40 seconds on one
+  page) no longer blocks your other documents indefinitely: their pages are
+  requested again a moment later, the rest of the app keeps responding, and the
+  slow document's library thumbnail is no longer drawn on its own, even after a
+  restart. A page of an absurd size is drawn at a lower resolution instead of
+  exhausting memory, and a PDF with thousands of headings no longer stalls its
+  import.
+- **Text copied from a PDF can no longer freeze the app.** A formula that defines
+  its own macros is shown as written instead of being expanded: a few hundred
+  characters could lock the window for seconds each time a summary, a card or a
+  highlight carrying it was shown. Text written by the model — questions, answer
+  choices, cards — is now repaired and read in bounded time; a crafted run of a
+  few hundred characters could stop the app for minutes.
 - **A restored backup can no longer act on your computer.** Restoring a backup
   made by someone else could make Meta-Capp delete one of your files at the
   next start, contact a network share named in it (on Windows, with your
@@ -50,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Chapters come from the PDF's own table of contents.** Since the PDF engine
+  update of 0.1.0, the bookmarks of a PDF were ignored and its chapters were always
+  guessed from font sizes. Documents imported from now on use them again; already
+  imported documents keep their chapters.
 - **A database that cannot be updated no longer stops the app from
   starting.** The app opens on the *cannot open your data* screen instead of
   never showing up, and a failing startup step no longer blocks the others.

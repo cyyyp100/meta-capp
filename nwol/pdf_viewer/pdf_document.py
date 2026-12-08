@@ -6,7 +6,8 @@ import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
-from pdf_viewer.engine import PDFIUM_LOCK
+from config import settings
+from pdf_viewer import engine
 
 logger = logging.getLogger("pdf_viewer.document")
 
@@ -79,10 +80,13 @@ class PdfDocument:
     fois, et jamais en aval.
     """
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, wait_s: float | None | object = engine.DEFAULT_WAIT):
         self.path = str(Path(path).resolve())
         self.filename = Path(path).name
         self._doc = None
+        # Attente maximale du verrou moteur (`engine.acquire`) : par défaut
+        # `PDFIUM_LOCK_WAIT_S`, puis `PdfiumBusy`.
+        self._wait_s = wait_s
 
     def open(self) -> "PdfDocument":
         """Ouvre le document ET prend le verrou moteur jusqu'à `close()`.
@@ -91,6 +95,7 @@ class PdfDocument:
         page et de texte que rendent les méthodes ci-dessous ne survivent pas à
         l'entrée d'un autre thread dans PDFium (voir `pdf_viewer/engine.py`).
         Tout usage passe donc par `with PdfDocument(...)` ou un `try/finally`.
+        `engine.PdfiumBusy` si le verrou n'a pas pu être pris à temps.
         """
         import pypdfium2 as pdfium
 
@@ -98,12 +103,12 @@ class PdfDocument:
             # Déjà ouvert : ne PAS reprendre le verrou, un seul `close()`
             # suivra et il ne libérerait qu'une des deux prises (RLock).
             return self
-        PDFIUM_LOCK.acquire()
+        engine.acquire(self.path, self._wait_s)
         try:
             self._doc = pdfium.PdfDocument(self.path)
         except BaseException:
             # Rien n'est ouvert : on ne garde pas le verrou pour autant.
-            PDFIUM_LOCK.release()
+            engine.release()
             raise
         return self
 
@@ -113,7 +118,7 @@ class PdfDocument:
                 self._doc.close()
             finally:
                 self._doc = None
-                PDFIUM_LOCK.release()
+                engine.release()
 
     def __enter__(self) -> "PdfDocument":
         return self.open()
@@ -148,23 +153,40 @@ class PdfDocument:
         return len(self._require_open())
 
     def toc(self) -> list[dict]:
-        """Sommaire natif normalisé : [{level, title, page}] (page 1-based)."""
+        """Sommaire natif normalisé : [{level, title, page}] (page 1-based).
+
+        pypdfium2 5 rend des `PdfBookmark` : titre par `get_title()`, page par
+        `get_dest().get_index()`. Lus en attributs `title` / `page_index` (l'API
+        de la version 4), chaque entrée tombait dans l'`AttributeError` : depuis
+        le passage à pypdfium2 5, aucun sommaire natif n'était plus lu (B5).
+
+        Le sommaire vient de l'auteur du PDF : au plus `PDF_TOC_MAX_ENTRIES`
+        entrées, titres coupés à `PDF_TOC_TITLE_MAX_CHARS` caractères."""
         try:
-            raw = list(self._require_open().get_toc())
+            bookmarks = self._require_open().get_toc()
         except Exception as exc:  # pragma: no cover - défensif
             logger.debug("toc %s: %s", self.filename, exc)
             return []
         entries: list[dict] = []
-        for item in raw:
-            try:
-                # PDFium compte les niveaux et les pages à partir de 0.
-                level = int(item.level) + 1
-                title = str(item.title or "").strip()
-                page = int(item.page_index) + 1
-            except (TypeError, ValueError, AttributeError):
-                continue
-            if title and page >= 1:
-                entries.append({"level": max(1, level), "title": title, "page": page})
+        try:
+            for item in bookmarks:
+                if len(entries) >= settings.PDF_TOC_MAX_ENTRIES:
+                    break
+                try:
+                    # PDFium compte les niveaux et les pages à partir de 0.
+                    level = int(item.level) + 1
+                    title = str(item.get_title() or "").strip()[: settings.PDF_TOC_TITLE_MAX_CHARS].strip()
+                    dest = item.get_dest()
+                    index = dest.get_index() if dest is not None else None
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                if not title or index is None:
+                    continue
+                page = int(index) + 1
+                if page >= 1:
+                    entries.append({"level": max(1, level), "title": title, "page": page})
+        except Exception as exc:  # sommaire cassé en route : ce qui est lu est gardé
+            logger.debug("toc %s: %s", self.filename, exc)
         return entries
 
     def page_sizes(self) -> list[tuple[float, float]]:

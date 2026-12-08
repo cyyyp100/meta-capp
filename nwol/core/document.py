@@ -1,8 +1,9 @@
 # core/document.py — Normalisation des chapitres / titres extraits d'un document
 from __future__ import annotations
+import bisect
 import logging
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 logger = logging.getLogger("Document")
 
@@ -80,13 +81,12 @@ def normalize_chapter_list(chapters: list[dict], page_count: int | None = None) 
     an unnumbered native title and a numbered extracted title point to the same
     label on the same page, the numbered title wins.
     """
-    combined: list[dict] = []
+    dedup = _ChapterDedup()
     for chapter in chapters:
         title = _clean_chapter_title(str(chapter.get("title") or ""))
         if not title or _looks_like_metadata_chapter_title(title):
             continue
-        _append_or_replace_chapter(
-            combined,
+        dedup.offer(
             {
                 "title": title,
                 "page_start": _coerce_positive_int(chapter.get("page_start"), 1),
@@ -94,6 +94,7 @@ def normalize_chapter_list(chapters: list[dict], page_count: int | None = None) 
                 or _coerce_positive_int(chapter.get("toc_level"), 1),
             },
         )
+    combined = dedup.entries
 
     combined = _drop_leading_document_title_candidate(combined)
     combined = _drop_toc_artifact_candidates(combined, page_count=page_count)
@@ -108,13 +109,17 @@ def normalize_chapter_list(chapters: list[dict], page_count: int | None = None) 
     )
     combined.sort(key=lambda item: (item["page_start"], _chapter_sort_number(item["title"]), item["toc_level"]))
 
-    for index, entry in enumerate(combined):
-        page_end = inferred_page_count
-        for nxt in combined[index + 1 :]:
-            if nxt["toc_level"] <= entry["toc_level"]:
-                page_end = max(entry["page_start"], nxt["page_start"] - 1)
-                break
-        entry["page_end"] = page_end
+    # Une entrée court jusqu'à la suivante de même niveau ou plus haut. Une pile
+    # des entrées encore ouvertes : chacune y entre et en sort une fois (B5 :
+    # la double boucle était quadratique sur un sommaire forgé).
+    open_entries: list[dict] = []
+    for nxt in combined:
+        while open_entries and open_entries[-1]["toc_level"] >= nxt["toc_level"]:
+            entry = open_entries.pop()
+            entry["page_end"] = max(entry["page_start"], nxt["page_start"] - 1)
+        open_entries.append(nxt)
+    for entry in open_entries:
+        entry["page_end"] = inferred_page_count
     return combined
 
 
@@ -227,34 +232,82 @@ def _looks_like_pseudo_chapter(title: str) -> bool:
     return bool(_PSEUDO_CHAPTER_RE.match(str(title or "")))
 
 
-def _append_or_replace_chapter(chapters: list[dict], candidate: dict) -> None:
-    for index, current in enumerate(chapters):
-        if not _chapters_equivalent(current, candidate):
-            continue
-        if _chapter_preference_score(candidate) > _chapter_preference_score(current):
-            chapters[index] = candidate
-        return
-    chapters.append(candidate)
+class _ChapterKeys(NamedTuple):
+    """Ce qui rend deux chapitres équivalents, calculé UNE fois par entrée.
+
+    Deux entrées sont équivalentes si elles portent le même numéro de section
+    (casse ignorée), ou si elles sont sur la même page avec le même libellé."""
+
+    number: str | None
+    page_label: tuple[int, str] | None
+    score: tuple[int, int, int]
 
 
-def _chapters_equivalent(left: dict, right: dict) -> bool:
-    left_title = _clean_chapter_title(str(left.get("title") or ""))
-    right_title = _clean_chapter_title(str(right.get("title") or ""))
-    left_number = _section_number(left_title)
-    right_number = _section_number(right_title)
-    if left_number and right_number and left_number.casefold() == right_number.casefold():
-        return True
+def _chapter_keys(chapter: dict) -> _ChapterKeys:
+    title = _clean_chapter_title(str(chapter.get("title") or ""))
+    number = _section_number(title)
+    label = _chapter_label_key(title)
+    page = _coerce_positive_int(chapter.get("page_start"), 1)
+    return _ChapterKeys(
+        number.casefold() if number else None,
+        (page, label) if label else None,
+        _chapter_preference_score(chapter),
+    )
 
-    left_page = _coerce_positive_int(left.get("page_start"), 1)
-    right_page = _coerce_positive_int(right.get("page_start"), 1)
-    if left_page != right_page:
-        return False
 
-    left_label = _chapter_label_key(left_title)
-    right_label = _chapter_label_key(right_title)
-    if not left_label or not right_label:
-        return False
-    return left_label == right_label
+class _ChapterDedup:
+    """Les chapitres gardés, dédoublonnés à mesure qu'ils arrivent.
+
+    Un candidat remplace la PREMIÈRE entrée gardée qui lui est équivalente s'il
+    est préférable (`_chapter_preference_score`), et s'ajoute s'il n'en a
+    aucune. Les entrées sont retrouvées par leurs clés, sans parcourir la liste :
+    linéaire là où la comparaison deux à deux (titres nettoyés à chaque fois)
+    prenait 20 s pour 2 000 titres, sous le verrou PDFium (B5)."""
+
+    def __init__(self) -> None:
+        self.entries: list[dict] = []
+        self._keys: list[_ChapterKeys] = []
+        # clé → positions des entrées qui la portent, en ordre croissant
+        self._by_number: dict[str, list[int]] = {}
+        self._by_page_label: dict[tuple[int, str], list[int]] = {}
+
+    def offer(self, candidate: dict) -> None:
+        keys = _chapter_keys(candidate)
+        found = [
+            positions[0]
+            for positions in (
+                self._by_number.get(keys.number) if keys.number else None,
+                self._by_page_label.get(keys.page_label) if keys.page_label else None,
+            )
+            if positions
+        ]
+        if not found:
+            self._register(len(self.entries), keys)
+            self.entries.append(candidate)
+            self._keys.append(keys)
+            return
+        position = min(found)
+        if keys.score > self._keys[position].score:
+            self._unregister(position, self._keys[position])
+            self.entries[position] = candidate
+            self._keys[position] = keys
+            self._register(position, keys)
+
+    def _register(self, position: int, keys: _ChapterKeys) -> None:
+        if keys.number:
+            bisect.insort(self._by_number.setdefault(keys.number, []), position)
+        if keys.page_label:
+            bisect.insort(self._by_page_label.setdefault(keys.page_label, []), position)
+
+    def _unregister(self, position: int, keys: _ChapterKeys) -> None:
+        for table, key in ((self._by_number, keys.number), (self._by_page_label, keys.page_label)):
+            if not key:
+                continue
+            positions = table.get(key, [])
+            if position in positions:
+                positions.remove(position)
+            if not positions:
+                table.pop(key, None)
 
 
 def _chapter_preference_score(chapter: dict) -> tuple[int, int, int]:

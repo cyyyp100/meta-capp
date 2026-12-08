@@ -9,6 +9,8 @@ import threading
 
 import pytest
 
+from config import settings
+
 
 @pytest.fixture
 def fresh_db(tmp_path, monkeypatch):
@@ -151,7 +153,7 @@ def test_the_pdfium_lock_is_released_between_batches(fresh_db, tmp_path, make_pd
     from services import reader_find
 
     doc_id = _pdf(make_pdf, tmp_path / "gros.pdf", [f"Page {n} equation" for n in range(1, 7)])
-    monkeypatch.setattr(reader_find, "_INDEX_BATCH_PAGES", 2)
+    monkeypatch.setattr(settings, "PDFIUM_BATCH_PAGES", 2)
     between: list[bool] = []
 
     class Spy(PdfDocument):

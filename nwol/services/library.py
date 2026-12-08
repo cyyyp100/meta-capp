@@ -258,17 +258,20 @@ def _resync_rewritten_pdf(doc: dict, page_count: int) -> dict:
     }
 
 
-def render_page(doc_id: int, page: int, zoom: float = 2.5) -> str | None:
+def render_page(doc_id: int, page: int, zoom: float = 2.5, *, skip_if_slow: bool = False) -> str | None:
     """Chemin du PNG d'une page (cache disque géré par page_renderer).
 
     `DocumentFileMissing` si le fichier a disparu — testé APRÈS la nature du
-    document : un fichier de code n'a jamais d'image (404), même déplacé."""
+    document : un fichier de code n'a jamais d'image (404), même déplacé.
+    `skip_if_slow` : rendu demandé sans geste de l'élève (vignette, image
+    jointe au modèle), jamais lancé pour un document marqué lent
+    (`slow_marks.SlowDocument`)."""
     doc = _get_document(doc_id)
     if doc is None:
         return None
     if doc.get("extraction_engine") == "code":
         return None  # Document code : pas d'image (rendu texte côté client).
-    return _render_page(_require_file(doc), page, zoom)
+    return _render_page(_require_file(doc), page, zoom, skip_if_slow=skip_if_slow)
 
 
 # Cache du texte de page : {(doc_id, page): (mtime, texte)}, borné, FIFO.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import bisect
 import http.client
 import itertools
 import json
@@ -1136,6 +1137,7 @@ def _find_safe_cut_outside_math(text: str, max_chars: int) -> int:
 
     limit = min(len(text), max(1, int(max_chars)))
     ranges = _math_ranges(text)
+    starts = [start for start, _end in ranges]
     for start, end in ranges:
         if start < limit < end:
             limit = min(len(text), end)
@@ -1144,14 +1146,14 @@ def _find_safe_cut_outside_math(text: str, max_chars: int) -> int:
     for index in range(limit - 1, 0, -1):
         if text[index] not in ".!?;:":
             continue
-        if _index_in_ranges(index, ranges):
+        if _index_in_ranges(index, ranges, starts):
             continue
         next_char = text[index + 1] if index + 1 < len(text) else ""
         if not next_char or next_char.isspace():
             return index
 
     for index in range(limit - 1, 0, -1):
-        if text[index].isspace() and not _index_in_ranges(index, ranges):
+        if text[index].isspace() and not _index_in_ranges(index, ranges, starts):
             return index
 
     for start, end in ranges:
@@ -1216,8 +1218,14 @@ def _math_ranges(text: str) -> list[tuple[int, int]]:
     return ranges
 
 
-def _index_in_ranges(index: int, ranges: list[tuple[int, int]]) -> bool:
-    return any(start <= index < end for start, end in ranges)
+def _index_in_ranges(index: int, ranges: list[tuple[int, int]], starts: list[int] | None = None) -> bool:
+    """`index` est-il dans une des formules ? Les plages sont disjointes et
+    triées : une recherche dichotomique sur leurs débuts (`starts`, calculés une
+    fois par texte), pas un parcours de toutes les plages à chaque position (B5)."""
+    if starts is None:
+        starts = [start for start, _end in ranges]
+    position = bisect.bisect_right(starts, index) - 1
+    return position >= 0 and index < ranges[position][1]
 
 
 def _is_escaped(text: str, index: int) -> bool:

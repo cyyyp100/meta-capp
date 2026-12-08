@@ -51,6 +51,7 @@ import time
 from array import array
 from collections import Counter
 
+from config import settings
 from config.settings import (
     ASSISTANT_RAG_CHUNK_CHARS,
     ASSISTANT_RAG_EMBED_BATCH,
@@ -108,11 +109,11 @@ _EMBED_SYNC_MAX_CHUNKS = 200
 # n'apporte plus qu'un bruit de 1/(K+rang).
 _FUSION_CANDIDATES = 20
 
-# Pages ouvertes par prise de PDFIUM_LOCK. Le verrou est tenu pendant toute la
-# vie d'un `PdfDocument` : indexer un livre de 300 pages d'un seul tenant
-# bloquerait le rendu des pages pendant plusieurs secondes. Par lots, un rendu
-# demandé pendant l'indexation n'attend jamais plus d'un lot.
-_INDEX_BATCH_PAGES = 25
+# Pages ouvertes par prise de PDFIUM_LOCK (`settings.PDFIUM_BATCH_PAGES`). Le
+# verrou est tenu pendant toute la vie d'un `PdfDocument` : indexer un livre de
+# 300 pages d'un seul tenant bloquerait le rendu des pages pendant plusieurs
+# secondes. Par lots, un rendu demandé pendant l'indexation n'attend jamais
+# plus d'un lot.
 
 # BM25 : k1 sature la fréquence d'un terme dans un chunk, b dose la pénalité
 # des chunks longs (0.5 : les tables, gardées entières, ne sont pas écrasées).
@@ -489,9 +490,9 @@ def _page_texts(doc: dict) -> list[tuple[int, str]]:
     texts: list[tuple[int, str]] = []
     with PdfDocument(doc["path"]) as pdf:
         page_count = pdf.page_count()
-    for start in range(1, page_count + 1, _INDEX_BATCH_PAGES):
+    for start in range(1, page_count + 1, settings.PDFIUM_BATCH_PAGES):
         with PdfDocument(doc["path"]) as pdf:
-            for page in range(start, min(start + _INDEX_BATCH_PAGES, page_count + 1)):
+            for page in range(start, min(start + settings.PDFIUM_BATCH_PAGES, page_count + 1)):
                 texts.append((page, pdf.raw_text(page)))
     return texts
 

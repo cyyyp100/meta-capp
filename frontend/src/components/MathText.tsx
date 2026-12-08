@@ -7,7 +7,7 @@
 // Sécurité : `renderMathToHtml` est la seule entrée de ce HTML (tout est échappé
 // hors des formules, KaTeX sans `trust`) — c'est l'invariant S6, verrouillé par
 // renderMath.test.ts.
-import type { CSSProperties } from "react";
+import { type CSSProperties, useMemo } from "react";
 
 import { renderMathToHtml } from "../features/reader/renderMath";
 
@@ -23,12 +23,8 @@ export function MathText({
   className?: string;
   style?: CSSProperties;
 }) {
-  return (
-    <span
-      dir={dir}
-      className={className}
-      style={style}
-      dangerouslySetInnerHTML={{ __html: renderMathToHtml(text ?? "") }}
-    />
-  );
+  // Rendu une fois par texte, pas à chaque rendu du parent : une liste de
+  // cartes ou de documents se redessine souvent (survol, filtre, B5).
+  const html = useMemo(() => renderMathToHtml(text ?? ""), [text]);
+  return <span dir={dir} className={className} style={style} dangerouslySetInnerHTML={{ __html: html }} />;
 }

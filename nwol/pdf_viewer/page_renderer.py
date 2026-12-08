@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import os
 import uuid
 from pathlib import Path
 
+from config import settings
 from config.settings import ASSETS_DIR
-from pdf_viewer.engine import PDFIUM_LOCK
+from pdf_viewer import engine
 
 logger = logging.getLogger("pdf_viewer.renderer")
 
@@ -47,32 +49,75 @@ def _cache_file(cache_dir: Path, name: str) -> Path:
     return Path(path)
 
 
-def render_page(pdf_path: str, page_number: int, zoom: float = 2.5) -> str:
+def bounded_scale(width_pt: float, height_pt: float, zoom: float) -> float:
+    """L'échelle de rendu : `zoom`, abaissé si la page en sortirait plus grande
+    que `PDF_RENDER_MAX_PIXELS`.
+
+    La taille d'une page vient de l'auteur du PDF, et PDFium ne la plafonne
+    pas : une page de 200 000 points à la vignette (0,5) demandait un bitmap
+    de 10 milliards de pixels, alloué avant toute vérification. Au-delà du
+    budget, l'image est moins fine, jamais refusée : le lecteur l'étire à la
+    taille de la page."""
+    width, height = abs(float(width_pt or 0.0)), abs(float(height_pt or 0.0))
+    if not (math.isfinite(width) and math.isfinite(height)) or width <= 0 or height <= 0:
+        return zoom
+    budget = float(settings.PDF_RENDER_MAX_PIXELS)
+
+    def fits(scale: float) -> bool:
+        # Comme pypdfium2 : chaque côté arrondi à l'entier supérieur.
+        return math.ceil(width * scale) * math.ceil(height * scale) <= budget
+
+    if fits(zoom):
+        return zoom
+    # Une page très étirée garde au moins un pixel de large : le côté court
+    # arrondi à 1 fait dépasser l'échelle « juste », qu'on resserre alors.
+    scale = min(zoom, math.sqrt(budget / (width * height)))
+    for _ in range(64):
+        if fits(scale):
+            return scale
+        scale *= 0.9
+    return min(scale, 1.0 / max(width, height))
+
+
+def render_page(pdf_path: str, page_number: int, zoom: float = 2.5, *, skip_if_slow: bool = False) -> str:
     """Rend la page (1-based) en PNG et renvoie le chemin du fichier.
 
     Réutilise le cache disque si le PNG existe déjà
     (``assets/page_cache/<pdf_hash>/page_NNN_z<zoom>.png``).
+
+    `skip_if_slow` : un rendu que personne n'a demandé (vignette de la
+    bibliothèque, image jointe au modèle) n'est pas lancé pour un document
+    marqué lent (`slow_marks`) : `SlowDocument`. `engine.PdfiumBusy` si le
+    verrou moteur n'a pas pu être pris à temps.
     """
     cache_dir = page_cache_dir(pdf_path)
     cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     out_path = _cache_file(cache_dir, f"page_{page_number:03d}_z{zoom:g}.png")
     if out_path.exists():
         return str(out_path)
+    if skip_if_slow:
+        from pdf_viewer import slow_marks
+
+        if slow_marks.is_marked(pdf_path):
+            raise slow_marks.SlowDocument(pdf_path)
 
     import pypdfium2 as pdfium
 
     # PDFium n'est pas thread-safe et le lecteur demande plusieurs pages en
     # parallèle : le RENDU passe par le verrou moteur (voir pdf_viewer/engine.py).
     # L'image en sort copiée (`convert`), indépendante du bitmap de PDFium, qui
-    # est refermé sous le verrou lui aussi.
-    with PDFIUM_LOCK:
+    # est refermé sous le verrou lui aussi. La taille de la page est lue sans
+    # la charger, avant de dimensionner le bitmap (`bounded_scale`).
+    engine.acquire(pdf_path)
+    try:
         doc = pdfium.PdfDocument(pdf_path)
         try:
             if page_number < 1 or page_number > len(doc):
                 raise ValueError(f"Page {page_number} hors limites (1..{len(doc)})")
+            scale = bounded_scale(*doc.get_page_size(page_number - 1), zoom)
             page = doc[page_number - 1]
             try:
-                bitmap = page.render(scale=zoom)
+                bitmap = page.render(scale=scale)
                 try:
                     image = bitmap.to_pil().convert("RGB")
                 finally:
@@ -81,6 +126,8 @@ def render_page(pdf_path: str, page_number: int, zoom: float = 2.5) -> str:
                 page.close()
         finally:
             doc.close()
+    finally:
+        engine.release()
     # L'encodage PNG se fait HORS du verrou. C'est l'essentiel du coût d'une
     # page (13 ms contre 2 ms de rendu, mesurés sur un livre de 615 pages), et
     # Pillow relâche le GIL pendant la compression : des pages demandées ensemble

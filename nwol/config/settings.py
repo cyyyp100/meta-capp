@@ -1135,6 +1135,53 @@ READING_SPEED_INITIAL_MS = 500
 # Chapitres heuristiques (si pas de TOC)
 DEFAULT_PAGES_PER_CHAPTER = 10
 
+# ── Entrées hostiles : PDF importés et sorties du modèle (lot B, B5) ─────────
+# Un PDF vient de son auteur, et le modèle peut recopier ce PDF : ni leur
+# taille ni leur forme ne sont crues. Chaque borne a son test sur une entrée
+# hostile (tests/services/test_hostile_inputs.py). Write-up :
+# architecture/36-entrees-hostiles.md.
+#
+# Rendu d'une page. PDFium ne plafonne pas la taille d'une page (mesuré : une
+# page de 200 000 points passe telle quelle) et le bitmap se dimensionne sur
+# elle, vignette de la bibliothèque comprise. Au-delà du budget, l'échelle
+# baisse jusqu'à le tenir : l'image est moins fine, jamais refusée. 40 Mpx :
+# une page A3 au zoom maximal du lecteur (6) en fait 36.
+PDF_RENDER_MAX_PIXELS = 40_000_000
+# Verrou PDFium (pdf_viewer/engine.py). Un accès qui attend le verrou plus de
+# PDFIUM_LOCK_WAIT_S abandonne (`PdfiumBusy`, 503 côté HTTP) au lieu d'attendre
+# sans fin derrière un document lent : un PDF de 3 Ko fait de formulaires
+# imbriqués tient PDFium plus de 40 s sur UNE page (mesuré le 2026-12-08), et
+# chaque requête d'image qui attend garde un fil du serveur. Au plus
+# PDFIUM_MAX_WAITERS accès attendent à la fois ; les suivants abandonnent tout
+# de suite : sur les 40 fils du serveur (anyio), au moins 15 restent aux autres
+# routes. 24 : le lecteur qui défile demande l'image, les mots et le texte de
+# plusieurs pages ensemble, une quinzaine d'accès au plus.
+PDFIUM_LOCK_WAIT_S = 20.0
+PDFIUM_MAX_WAITERS = 24
+# Un accès qui garde le verrou plus longtemps que PDFIUM_SLOW_HOLD_S marque son
+# document « lent », sur disque : sa vignette n'est plus rendue d'office, même
+# après un redémarrage (le travail en cours ne s'interrompt pas, PDFium n'offre
+# aucun moyen de l'arrêter). L'ouvrir dans le lecteur reste possible.
+PDFIUM_SLOW_HOLD_S = 15.0
+# Pages lues par prise du verrou dans un passage sur tout le document (index
+# des chapitres, index de recherche, index du RAG) : une image demandée pendant
+# ce temps attend au plus un lot.
+PDFIUM_BATCH_PAGES = 25
+# Sommaire natif : entrées lues au plus, et longueur d'un titre. Titres trouvés
+# par la taille de police : candidats gardés au plus. Le dédoublonnage est
+# linéaire, ces plafonds bornent ce qui part en base et dans les prompts.
+PDF_TOC_MAX_ENTRIES = 2000
+PDF_TOC_TITLE_MAX_CHARS = 300
+CHAPTER_MAX_CANDIDATES = 2000
+# Réparation des formules (core/math_text.py) sur une sortie du modèle ou une
+# carte : un texte plus long est rendu tel quel. Les champs réparés (question,
+# choix, réponse attendue, cartes) font quelques centaines de caractères.
+MATH_REPAIR_MAX_CHARS = 4000
+# Lecture du JSON d'une sortie du modèle (llm/schema_json.py) : départs `{` / `[`
+# essayés au plus pour trouver une valeur équilibrée. La valeur utile est en
+# tête ; une réponse faite de crochets coûtait un parcours par caractère.
+LLM_JSON_MAX_STARTS = 64
+
 # ── Bibliothèque : dossiers utilisateur et classification automatique ────────
 # Profondeur maximale de l'arbre : au-delà, le rail latéral n'est plus lisible
 # et un déplacement à la souris devient irrattrapable.

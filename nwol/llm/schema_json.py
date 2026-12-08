@@ -9,7 +9,7 @@ import string
 import unicodedata
 from typing import Any
 
-from config import question_types
+from config import question_types, settings
 from config.settings import DOCUMENT_SUMMARY_MAX_CHARS, LANGUAGE_SCRIPTS
 from config.subjects import (
     FALLBACK_SUBJECT,
@@ -722,7 +722,9 @@ def _load_json(raw: str | dict) -> Any:
         for variant in _json_parse_variants(candidate):
             try:
                 return json.loads(variant)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, RecursionError):
+                # RecursionError : ~1 000 crochets imbriqués suffisent, et une
+                # sortie du modèle peut les recopier d'un PDF (B5).
                 pass
             parsed = _load_python_literal(variant)
             if parsed is not None:
@@ -789,16 +791,26 @@ def _load_python_literal(text: str) -> Any:
     for variant in _dedupe_strings(variants):
         try:
             return ast.literal_eval(variant)
-        except (SyntaxError, ValueError, TypeError):
+        except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
             continue
     return None
 
 
 def _extract_balanced_json_values(text: str) -> list[str]:
+    """Les valeurs JSON équilibrées qui commencent à chaque `{` ou `[`.
+
+    Chaque départ relit le texte jusqu'à l'équilibre : seuls les
+    `LLM_JSON_MAX_STARTS` premiers départs sont essayés. Sans plafond, une
+    sortie faite de `[` (recopiée d'un PDF) coûtait un parcours par caractère,
+    quadratique (B5). La valeur utile commence en tête de la réponse."""
     values: list[str] = []
+    starts = 0
     for start, char in enumerate(text):
         if char not in "{[":
             continue
+        starts += 1
+        if starts > settings.LLM_JSON_MAX_STARTS:
+            break
         stack: list[str] = []
         in_string = False
         escaped = False
@@ -940,6 +952,9 @@ def _dedupe_strings(values: list[str]) -> list[str]:
     return result
 
 
+_LETTERS_RE = re.compile(r"[A-Za-z]*")
+
+
 def _escape_invalid_json_backslashes(text: str) -> str:
     r"""Repair common LLM JSON errors such as LaTeX ``\sim`` inside strings.
 
@@ -973,7 +988,7 @@ def _escape_invalid_json_backslashes(text: str) -> str:
             continue
 
         if pending_backslash:
-            word = re.match(r"[A-Za-z]*", text[i:]).group(0)
+            word = _LETTERS_RE.match(text, i).group(0)  # sans recopier la fin du texte (B5)
             is_valid_unicode_escape = char == "u" and len(text[i + 1 : i + 5]) == 4 and all(
                 item in hex_digits for item in text[i + 1 : i + 5]
             )

@@ -19,6 +19,7 @@ import os
 import threading
 from collections import OrderedDict
 
+from config import settings
 from config.settings import READER_FIND_MAX_PAGE_HITS, READER_FIND_MAX_QUERY_CHARS, READER_FIND_MIN_CHARS
 from db.documents import get_document
 from pdf_viewer.pdf_document import PdfDocument
@@ -31,12 +32,12 @@ __all__ = ["find_in_document", "find_on_page", "forget", "forget_all"]
 # Index : {doc_id: {key: (chemin, mtime, page_count), pages: [texte plié]}}, LRU.
 # Seuls les textes pliés sont gardés, jamais les tables de positions (`map`), cinq
 # fois plus lourdes : ~3 Mo pour un document de 1 000 pages. Construit par lots
-# qui relâchent PDFIUM_LOCK entre eux, comme l'index RAG (pdf_rag._page_texts) :
+# (`settings.PDFIUM_BATCH_PAGES`) qui relâchent PDFIUM_LOCK entre eux, comme
+# l'index RAG (pdf_rag._page_texts) :
 # une page demandée par le lecteur pendant l'indexation d'un manuel passe entre
 # deux lots. Mesuré sur 458 pages : 0,41 s d'extraction, 0,13 s de repli, moins
 # d'une milliseconde par requête ensuite.
 _INDEX_MAX_DOCS = 3
-_INDEX_BATCH_PAGES = 25
 _INDEX: OrderedDict[int, dict] = OrderedDict()
 _LOCK = threading.Lock()
 # Un verrou de construction par document : deux requêtes simultanées (la frappe
@@ -194,8 +195,8 @@ def _build(doc: dict, path: str) -> list[str]:
     pages: list[str] = []
     with PdfDocument(path) as pdf:
         count = pdf.page_count()
-    for start in range(1, count + 1, _INDEX_BATCH_PAGES):
+    for start in range(1, count + 1, settings.PDFIUM_BATCH_PAGES):
         with PdfDocument(path) as pdf:
-            for page in range(start, min(start + _INDEX_BATCH_PAGES, count + 1)):
+            for page in range(start, min(start + settings.PDFIUM_BATCH_PAGES, count + 1)):
                 pages.append(pdf.folded_text(page))
     return pages
