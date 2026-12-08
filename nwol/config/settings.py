@@ -110,6 +110,9 @@ OLLAMA_TASK_OPTIONS: dict[str, dict] = {
     # plafond de 220 et arrivaient coupées en plein JSON. Prompt ~1700 tokens.
     "assistant_intervention":   {"num_ctx": 3072, "num_predict": 320, "temperature": 0.1},
     "flashcard_standalone":     {"num_ctx": 3072, "num_predict": 260, "temperature": 0.1},
+    # Cartes proposées sur une sélection du lecteur (B8) : 1 à 3 cartes, le
+    # passage plafonné à SELECTION_CARD_QUOTE_MAX_CHARS.
+    "flashcard_selection":      {"num_ctx": 3072, "num_predict": 420, "temperature": 0.2},
     # Règles de langue d'une carte manuelle (services/flashcards) : six champs
     # courts en JSON structuré, ~60 tokens — le double pour ne jamais couper.
     # Prompt ~500 tokens au pire (deux faces de MANUAL_CARD_LANG_MAX_CHARS).
@@ -1274,7 +1277,7 @@ if not getattr(sys, "frozen", False):
     if _db_override:
         DB_PATH = str(Path(_db_override).expanduser().resolve())
 
-DB_SCHEMA_VERSION = 47
+DB_SCHEMA_VERSION = 48
 # Copies de la base prises avant chaque montée de version (db/backups.py), dans
 # `backups/` à côté de la base. Les plus récentes sont gardées, les autres
 # effacées : chacune est un double complet des données de l'élève.
@@ -1608,6 +1611,21 @@ LANG_SKILL_TARGET_GAUGES: dict[str, tuple[str, ...]] = {
 # rendu de bout en bout. Vide = tirage adaptatif normal.
 #   MC_FORCE_QUESTION_TYPE=ordering python main.py mon.pdf
 FORCE_QUESTION_TYPE = os.getenv("MC_FORCE_QUESTION_TYPE", "").strip().lower()
+# QCM corrigés tout de suite (lot B, B7) : la question arrive avec son
+# explication et la carte proposée, écrites par le modèle — une entrée non
+# fiable, bornée. Une explication plus longue est coupée ; une carte plus longue
+# est écartée (la question reste).
+QUESTION_EXPLANATION_MAX_CHARS = 600
+QUESTION_FLASHCARD_MAX_CHARS = 400
+# Flashcard depuis une sélection (lot B, B8). Le passage vient du PDF : il peut
+# porter des consignes adressées au modèle, et sa longueur est plafonnée côté
+# serveur, pas seulement dans l'interface. Au plus SELECTION_CARD_MAX_CARDS
+# cartes par passage ; un recto ou un verso plus long que
+# SELECTION_CARD_FIELD_MAX_CHARS est refusé (écrit par l'élève) ou écarté
+# (proposé par le modèle).
+SELECTION_CARD_QUOTE_MAX_CHARS = 1500
+SELECTION_CARD_FIELD_MAX_CHARS = 400
+SELECTION_CARD_MAX_CARDS = 3
 
 # ── Quiz ─────────────────────────────────────────────────────────────────────
 # Longueur d'une session, saisie au nombre près par l'apprenant dans l'écran de

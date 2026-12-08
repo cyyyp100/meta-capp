@@ -72,6 +72,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "qa.mask_placeholder": "réponse masquée temporairement",
         "qa.low_attention_hint": "Ton attention semble basse : prends une pause courte, puis reviens répondre simplement.",
         "qa.criteria_faithful": "Réponse fidèle au passage fourni.",
+        "qa.right_choice_was": "La bonne réponse : « {answer} ».",
         # ── Bibliothèque : dossiers ───────────────────────────────────────
         "folders.default_name": "Nouveau dossier",
         "folders.missing": "Dossier introuvable.",
@@ -327,6 +328,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "qa.mask_placeholder": "temporarily masked answer",
         "qa.low_attention_hint": "Your attention seems low: take a short pause, then come back and answer simply.",
         "qa.criteria_faithful": "Answer faithful to the provided passage.",
+        "qa.right_choice_was": "The right answer: “{answer}”.",
         # ── Library: folders ──────────────────────────────────────────────
         "folders.default_name": "New folder",
         "folders.missing": "Folder not found.",

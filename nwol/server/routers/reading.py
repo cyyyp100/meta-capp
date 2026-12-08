@@ -87,6 +87,7 @@ from services import (
     library,
     llm_models,
     pdf_rag,
+    question_flags,
     session,
     session_memory,
     warmup,
@@ -124,6 +125,7 @@ class ReaderMessage(BaseModel):
     type: Literal[
         "viewport", "mode", "focus", "ask", "rephrase", "recap", "hook",
         "start_qa", "qa_answer", "activity", "engage", "pause", "resume", "start_reading",
+        "flag_question",
     ]
     page: int | None = None
     hidden: bool = False
@@ -241,6 +243,12 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
         "qa_qid": None,
         "qa_question_type": None,  # type de la question Q&R courante (jauges type-aware)
         "qa_text": "",  # énoncé de la question Q&R courante (historique de session)
+        # Correction préparée de la question courante (B7) : explication et carte
+        # écrites avec un QCM. Côté serveur seulement, comme la bonne réponse.
+        "qa_prepared": None,
+        # Dernière question corrigée et ce qu'elle a produit (effet mesuré sur
+        # les jauges, carte créée) : ce que « Question incorrecte » efface.
+        "last_evaluated": None,
         "session_id": None,
         # Historique [{question, answer}] (6 derniers), RÉHYDRATÉ depuis la base
         # plus bas : ces échanges étaient déjà persistés et jamais relus, si bien
@@ -485,6 +493,10 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
             state["qa_qid"] = None
         state["qa_question_type"] = qtype
         state["qa_text"] = result.get("question", "")
+        state["qa_prepared"] = {
+            "explanation": str(result.get("explanation") or ""),
+            "flashcard": result.get("flashcard"),
+        }
         # Départ du chronomètre de réponse : il alimente le modèle d'attention
         # (`response_time_ms`), qui l'attendait sans jamais le recevoir.
         state["qa_sent_at"] = time.monotonic()
@@ -923,6 +935,41 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
             await flush_warmup()
             return
 
+        if kind == "flag_question":
+            # « Question incorrecte » (B7) : la DERNIÈRE question corrigée de
+            # cette séance, jamais une question nommée par le client. Son effet
+            # sur les jauges s'annule, la question et la carte qu'elle a créée
+            # s'effacent. Une seconde fois : plus rien à effacer.
+            last, state["last_evaluated"] = state.get("last_evaluated"), None
+            if not last:
+                await out.put({"type": "question_flagged", "removed": False, "flashcard_removed": False})
+                return
+
+            def _discard(last=last) -> dict:
+                result = question_flags.discard_question(
+                    last["qid"], document_id=doc_id, session_id=last["session_id"],
+                    card_id=last["card_id"], card=last["card"],
+                )
+                if state["live_gauges"] is not None and last["deltas"]:
+                    state["live_gauges"].revert(last["deltas"])
+                return result
+
+            result = await loop.run_in_executor(None, _discard)
+            if last["verdict"] == "incorrect":
+                state["consecutive_incorrect"] = max(0, int(state["consecutive_incorrect"]) - 1)
+            if state["qa_history"] and state["qa_history"][-1].get("verdict") == (last["verdict"] or ""):
+                state["qa_history"].pop()
+            if last["gating"] and state["gated"]:
+                # Une question fausse ne garde pas le lecteur verrouillé.
+                state["gated"] = False
+                refresh_busy()
+            await out.put({
+                "type": "question_flagged",
+                "removed": True,
+                "flashcard_removed": bool(result.get("flashcard_removed")),
+            })
+            return
+
         if kind == "mode":
             mode = str(msg.mode or ASSISTANT_DEFAULT_MODE)
             state["mode"] = mode if mode in ASSISTANT_MODES else ASSISTANT_DEFAULT_MODE
@@ -1048,11 +1095,15 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                 state["consecutive_incorrect"] = (
                     int(state["consecutive_incorrect"]) + 1 if verdict == "incorrect" else 0
                 )
+                gauge_deltas: dict[str, float] = {}
                 if state["live_gauges"] is not None:
+                    before = state["live_gauges"].values()
                     state["live_gauges"].apply(
                         ev,
                         consecutive_incorrect=int(state["consecutive_incorrect"]),
                     )
+                    after = state["live_gauges"].values()
+                    gauge_deltas = {k: after[k] - before.get(k, after[k]) for k in after}
                 # Verdict ET forme : la longueur de ce qui vient d'être écrit
                 # est la matière du signal de fatigue (`answer_fatigue`).
                 memory.on_answer(
@@ -1086,9 +1137,9 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                 # Flashcard auto-portante proposée à la bonne réponse : la
                 # politique (verdict, doublon, renvoi au document) est celle
                 # du service. Seule une carte neuve est annoncée.
-                flashcard_created = False
+                card_id = None
                 try:
-                    flashcard_created = flashcards_service.create_auto_flashcard(
+                    card_id = flashcards_service.create_auto_flashcard(
                         ev.get("flashcard"),
                         verdict=verdict,
                         question_id=_qid,
@@ -1097,6 +1148,18 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                     )
                 except Exception:  # persistance best-effort
                     logger.debug("Création de la flashcard automatique ignorée", exc_info=True)
+                flashcard_created = card_id is not None
+                card = ev.get("flashcard") if flashcard_created else None
+                state["qa_prepared"] = None
+                state["last_evaluated"] = {
+                    "qid": _qid,
+                    "session_id": _sid,
+                    "verdict": verdict,
+                    "deltas": gauge_deltas,
+                    "card_id": card_id,
+                    "card": (str(card.get("front") or "").strip(), str(card.get("back") or "").strip()) if card else None,
+                    "gating": bool(state["gated"]),
+                }
                 # Idée principale présente (correct/partial) -> fin du verrouillage.
                 if verdict in ("correct", "partial"):
                     state["gated"] = False
@@ -1118,13 +1181,18 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
 
             launch(
                 "evaluation",
-                lambda ok, err, _page=page, _q=question, _answer=answer, _qid=qid: assistant.evaluate_page_answer(
-                    doc_id, _page, _q, _answer, ok, err,
-                    question_type=state.get("qa_question_type") or "",
-                    # La question persistée porte sa réponse canonique et ses
-                    # propositions : le service s'en sert pour corriger.
-                    question_id=_qid,
-                    history=list(state["qa_history"]),
+                lambda ok, err, _page=page, _q=question, _answer=answer, _qid=qid, _prep=state.get("qa_prepared"): (
+                    assistant.evaluate_page_answer(
+                        doc_id, _page, _q, _answer, ok, err,
+                        question_type=state.get("qa_question_type") or "",
+                        # La question persistée porte sa réponse canonique et ses
+                        # propositions : le service s'en sert pour corriger.
+                        question_id=_qid,
+                        history=list(state["qa_history"]),
+                        # QCM : correction préparée avec la question, sans
+                        # rappeler le modèle (B7).
+                        prepared=_prep,
+                    )
                 ),
                 on_eval,
                 report_error,

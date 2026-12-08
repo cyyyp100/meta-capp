@@ -626,6 +626,23 @@ describe("ClikodaPanel", () => {
     expect(card).not.toHaveTextContent(/partiel|partial/i);
   });
 
+  // B7 : « Question incorrecte » retire la dernière question corrigée — encadré
+  // clos ou non — et le dit ; une fois retirée, l'encadré le montre.
+  it("retire la dernière question corrigée sur « Question incorrecte »", async () => {
+    await renderOpenPanel();
+    await playOneQuestion("correct");
+    const flag = await screen.findByTestId("qa-flag");
+    await userEvent.click(flag);
+    const sent = (FakeWebSocket.last?.sent ?? []).map((m) => JSON.parse(m));
+    expect(sent.filter((m) => m.type === "flag_question")).toHaveLength(1);
+    expect(screen.queryByTestId("qa-flag")).not.toBeInTheDocument();
+    expect(screen.getByTestId("qa-card")).toHaveTextContent(/question retirée|question removed/i);
+    await act(async () => {
+      FakeWebSocket.last?.emit({ type: "question_flagged", removed: true, flashcard_removed: true });
+    });
+    expect(screen.getByText(/elle ne compte plus|no longer counts/i)).toBeInTheDocument();
+  });
+
   // La zone visée par la question remonte au lecteur avec sa page, et se
   // retire quand la carte se referme.
   it("transmet la zone de la question au lecteur, puis la retire", async () => {

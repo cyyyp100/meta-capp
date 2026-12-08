@@ -274,6 +274,21 @@ class LiveGauges:
     def snapshot(self) -> dict[str, float]:
         return snapshot(self._gauges)
 
+    def values(self) -> dict[str, float]:
+        """Valeurs exactes des jauges (non arrondies) : de quoi mesurer l'effet
+        d'une réponse, pour pouvoir l'annuler (`revert`)."""
+        return {criterion: gauge.value for criterion, gauge in self._gauges.items()}
+
+    def revert(self, deltas: dict[str, float]) -> dict[str, float]:
+        """Annule l'effet mesuré d'une réponse (« Question incorrecte », B7) : chaque
+        jauge recule de ce que la réponse lui avait fait gagner ou perdre."""
+        for criterion, delta in (deltas or {}).items():
+            gauge = self._gauges.get(criterion)
+            if gauge is not None and delta:
+                gauge.apply_delta(-float(delta))
+        self._record()
+        return self.snapshot()
+
     def _record(self) -> None:
         if self.session_id is None:
             return

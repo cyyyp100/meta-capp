@@ -18,6 +18,7 @@ from config.subjects import (
     is_generic_language,
     subject_token,
 )
+from core.answers import resolve_expected_choice
 from core.math_text import LATEX_COMMANDS, repair_common_inline_math_artifacts
 from i18n import t
 from metacog.reflection import normalize_meta_cognition_questions
@@ -131,11 +132,26 @@ def parse_question(raw: str | dict) -> dict | None:
         logger.debug("Question générique rejetée : %.120s", question_clean)
         return None
 
+    clean_choices = [repair_common_inline_math_artifacts(choice.strip()) for choice in choices]
+    clean_expected = repair_common_inline_math_artifacts(expected_answer.strip())
+    explanation, flashcard = "", None
+    if question_type == "qcm":
+        # Un QCM se corrige sans le modèle (B7) : sa bonne réponse doit être
+        # l'une des propositions, sinon la question est écartée.
+        if not resolve_expected_choice(clean_expected, clean_choices):
+            logger.debug("QCM écarté : bonne réponse hors des propositions (%.80s)", clean_expected)
+            return None
+        explanation, flashcard = _qcm_correction(data)
+
     return {
         "question_type": question_type,
         "question": question_clean,
-        "choices": [repair_common_inline_math_artifacts(choice.strip()) for choice in choices],
-        "expected_answer": repair_common_inline_math_artifacts(expected_answer.strip()),
+        "choices": clean_choices,
+        "expected_answer": clean_expected,
+        # Correction préparée d'un QCM (B7) : vide pour les autres types, et
+        # pour un QCM dont le modèle ne l'a pas écrite (le modèle corrige alors).
+        "explanation": explanation,
+        "flashcard": flashcard,
         "evaluation_criteria": [
             repair_common_inline_math_artifacts(item.strip())
             for item in evaluation_criteria
@@ -148,6 +164,25 @@ def parse_question(raw: str | dict) -> dict | None:
         ),
         "paragraph_mask": paragraph_mask,
     }
+
+
+def _qcm_correction(data: dict) -> tuple[str, dict | None]:
+    """L'explication et la carte d'un QCM, écrites avec la question (B7).
+
+    Sorties du modèle, donc bornées : l'explication est coupée à
+    `QUESTION_EXPLANATION_MAX_CHARS` ; une carte dont un côté dépasse
+    `QUESTION_FLASHCARD_MAX_CHARS` est écartée. Jamais de HTML ici : le
+    frontend les affiche par `MathText`, échappées."""
+    explanation = _coerce_text(data.get("explanation", data.get("explication", "")))
+    explanation = " ".join(explanation.split()) if isinstance(explanation, str) else ""
+    if len(explanation) > settings.QUESTION_EXPLANATION_MAX_CHARS:
+        explanation = explanation[: settings.QUESTION_EXPLANATION_MAX_CHARS].rsplit(" ", 1)[0] + "…"
+    explanation = repair_common_inline_math_artifacts(explanation)
+    card = data.get("flashcard")
+    flashcard = parse_flashcard(card) if isinstance(card, dict) else None
+    if flashcard and max(len(flashcard["front"]), len(flashcard["back"])) > settings.QUESTION_FLASHCARD_MAX_CHARS:
+        flashcard = None
+    return explanation, flashcard
 
 
 def _normalize_question_type(value: Any) -> str | None:
@@ -581,6 +616,43 @@ def parse_flashcard(raw: str | dict) -> dict | None:
         "tags": normalize_flashcard_tags(tags),
         "difficulty": difficulty,
     }
+
+
+def parse_selection_flashcards(raw: str | dict) -> list[dict] | None:
+    """Les cartes proposées sur une sélection (B8) : 1 à
+    `SELECTION_CARD_MAX_CARDS`, chacune validée comme une carte (`parse_flashcard`).
+
+    Sortie du modèle, qui a lu un passage du PDF : un côté plus long que
+    `SELECTION_CARD_FIELD_MAX_CHARS` écarte la carte, une carte qui renvoie au
+    document aussi (le sas la servirait sans lui), et deux cartes de même
+    recto/verso n'en font qu'une. None si rien d'exploitable."""
+    from utils.text import document_reference
+
+    data = _load_json(raw)
+    if isinstance(data, dict):
+        data = data.get("cards", data.get("flashcards"))
+    if not isinstance(data, list):
+        return None
+    cards: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for item in data:
+        card = parse_flashcard(item) if isinstance(item, dict) else None
+        if card is None:
+            continue
+        if max(len(card["front"]), len(card["back"])) > settings.SELECTION_CARD_FIELD_MAX_CHARS:
+            continue
+        if document_reference(card["front"]) or document_reference(card["back"]):
+            continue
+        card["front"] = repair_common_inline_math_artifacts(card["front"])
+        card["back"] = repair_common_inline_math_artifacts(card["back"])
+        key = (card["front"].casefold(), card["back"].casefold())
+        if key in seen:
+            continue
+        seen.add(key)
+        cards.append(card)
+        if len(cards) >= settings.SELECTION_CARD_MAX_CARDS:
+            break
+    return cards or None
 
 
 def parse_flashcard_check(raw: str | dict) -> dict | None:

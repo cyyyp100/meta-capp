@@ -43,6 +43,7 @@ from llm.prompts import (
     build_evaluation_prompt,
     build_flashcard_check_prompt,
     build_flashcard_prompt,
+    build_selection_flashcards_prompt,
     build_intervention_prompt,
     build_meta_cognition_analysis_prompt,
     build_profile_analysis_prompt,
@@ -60,6 +61,7 @@ from llm.schema_json import (
     parse_evaluation,
     parse_flashcard,
     parse_flashcard_check,
+    parse_selection_flashcards,
     parse_follow_up,
     parse_intervention,
     parse_meta_cognition_analysis,
@@ -1029,6 +1031,17 @@ def make_standalone_flashcard_async(
         paragraph=context.get("paragraph") or "",
     )
     return _run_json_async("flashcard_standalone", prompt, parse_flashcard, on_success, on_error, model)
+
+
+def make_selection_flashcards_async(context: dict, on_success, on_error, model: str = "") -> None:
+    """Une à trois flashcards sur un passage sélectionné dans le lecteur (B8)."""
+    prompt = build_selection_flashcards_prompt(
+        quote=context.get("quote") or "",
+        doc_title=context.get("doc_title") or "",
+    )
+    return _run_json_async(
+        "flashcard_selection", prompt, parse_selection_flashcards, on_success, on_error, model
+    )
 
 
 def check_flashcard_async(context: dict, on_success, on_error, model: str = "") -> None:

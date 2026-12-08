@@ -219,6 +219,20 @@ export const api = {
       doc_id: docId ?? null,
       page: page ?? null,
     }),
+  // Flashcard depuis une sélection du lecteur (B8). « Clikoda propose » ne garde
+  // rien : l'élève relit, modifie, puis enregistre (page et passage compris).
+  proposeSelectionCards: (docId: number, quote: string) =>
+    postJSON<{ cards: { front: string; back: string }[]; error?: string }>("/api/flashcards/from-selection/propose", {
+      doc_id: docId,
+      quote,
+    }),
+  createSelectionCards: (docId: number, page: number, quote: string, cards: { front: string; back: string }[]) =>
+    postJSON<{ cards: { id: number; front: string; back: string; created: boolean }[] }>("/api/flashcards/from-selection", {
+      doc_id: docId,
+      page,
+      quote,
+      cards,
+    }),
   // Relecture hebdomadaire : propositions en attente, appliquées (carte réécrite
   // ou supprimée) ou laissées par l'élève.
   flashcardSuggestions: () => getJSON<FlashcardSuggestion[]>("/api/flashcards/suggestions"),

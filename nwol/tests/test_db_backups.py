@@ -67,6 +67,12 @@ def _tables(path: Path) -> set[str]:
     return {name for (name,) in _read(path, "SELECT name FROM sqlite_master WHERE type='table'")}
 
 
+def _schema(path: Path) -> set[tuple]:
+    """Tout le schéma (tables, colonnes, index) : une migration peut ajouter une
+    table comme une colonne."""
+    return set(_read(path, "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL"))
+
+
 def test_a_migration_is_preceded_by_a_copy_of_the_old_database(data_dir, monkeypatch):
     import db
     from db.backups import list_backups
@@ -75,6 +81,7 @@ def test_a_migration_is_preceded_by_a_copy_of_the_old_database(data_dir, monkeyp
     _old_database_with_a_card(monkeypatch)
     assert list_backups() == []  # base neuve : rien à copier
     tables_before = _tables(data_dir / "nwol.db")
+    schema_before = _schema(data_dir / "nwol.db")
 
     _as_app_version(monkeypatch, _target())
     initialize_schema()
@@ -86,8 +93,8 @@ def test_a_migration_is_preceded_by_a_copy_of_the_old_database(data_dir, monkeyp
     # (pas celles que la migration ajoute), et la carte qui n'était encore que
     # dans le journal WAL.
     assert _read(copy, "SELECT version FROM schema_version") == [(_target() - 1,)]
-    assert _tables(copy) == tables_before
-    assert _tables(data_dir / "nwol.db") > tables_before
+    assert _tables(copy) == tables_before and _schema(copy) == schema_before
+    assert _schema(data_dir / "nwol.db") != schema_before
     assert _read(copy, "SELECT front FROM flashcards") == [("Que vaut P(B) ?",)]
     # La base, elle, est migrée.
     assert db.get_connection().execute("SELECT version FROM schema_version").fetchone()[0] == _target()
@@ -188,6 +195,7 @@ def test_a_failed_copy_stops_the_migration(data_dir, monkeypatch):
     db.close_connection()
     db_path = data_dir / "nwol.db"
     tables_before = _tables(db_path)
+    schema_before = _schema(db_path)
     real_execute = sqlite3.Connection.execute
 
     def _disk_full(conn, sql, *args):
@@ -210,7 +218,7 @@ def test_a_failed_copy_stops_the_migration(data_dir, monkeypatch):
     monkeypatch.setattr(db.sqlite3, "connect", real_connect)
 
     assert _read(db_path, "SELECT version FROM schema_version") == [(_target() - 1,)]
-    assert _tables(db_path) == tables_before
+    assert _tables(db_path) == tables_before and _schema(db_path) == schema_before
     assert list((data_dir / "backups").iterdir()) == []  # ni copie, ni fichier temporaire
 
     from fastapi.testclient import TestClient

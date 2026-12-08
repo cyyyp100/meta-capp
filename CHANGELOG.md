@@ -62,6 +62,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rendered pages included. On Linux, other accounts of the same computer could
   read page images and logs.
 
+### Added
+
+- **Multiple-choice questions are corrected at once.** Clikoda now writes the
+  explanation and the suggested flashcard together with the question, so your
+  answer is checked and explained instantly, without waiting for the model. A
+  question whose right answer is none of its choices is no longer asked.
+- **"Wrong question".** Under a corrected question, this link removes it: it no
+  longer counts in your session, its effect on your gauges is undone, and the
+  flashcard it created goes too — unless you edited it since. Nothing is sent
+  anywhere.
+- **Flashcards from a selection.** Select a passage in the reader, then
+  *Flashcard*: write a quick card yourself (the passage is its answer), or let
+  Clikoda suggest one to three cards that you read over and edit before keeping
+  them. The card keeps the page and the passage it came from.
+
+### Changed
+
+- **Clikoda answers faster on pages of plain text.** The page image is sent to
+  the model only when it helps: a scanned page, a figure, or formulas. A page of
+  well-extracted text goes without it.
+- **Your data gets a new field** (the passage a flashcard comes from). As for
+  every format change, a copy of your data is made first, in `backups/`.
+
 ### Fixed
 
 - **Chapters come from the PDF's own table of contents.** Since the PDF engine

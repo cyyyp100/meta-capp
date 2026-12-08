@@ -252,6 +252,11 @@ def run_migrations(conn) -> None:
         _set_version(conn, 47)
         current = 47
 
+    if current < 48 <= TARGET_SCHEMA_VERSION:
+        _migrate_to_v48(conn)
+        _set_version(conn, 48)
+        current = 48
+
     if current < TARGET_SCHEMA_VERSION:
         _set_version(conn, TARGET_SCHEMA_VERSION)
 
@@ -2128,6 +2133,25 @@ def _migrate_to_v47(conn) -> None:
             "CREATE INDEX IF NOT EXISTS idx_flashcard_checks_status ON flashcard_checks(status)"
         )
     logger.info("Migration SQLite v47 terminée")
+
+
+def _migrate_to_v48(conn) -> None:
+    """Une flashcard garde le passage d'où elle vient (`source_page`, `source_quote`).
+
+    Une carte créée depuis une sélection de texte du lecteur (B8) naît d'un
+    passage précis : sans lui, la carte perdait sa source — on ne pouvait ni
+    rouvrir la page, ni revoir la phrase exacte qui l'avait inspirée. Les
+    autres cartes (manuelles, automatiques, de langue) n'ont pas de passage :
+    NULL, comme les cartes existantes, que rien ne réécrit.
+
+    Deux colonnes facultatives sur `flashcards`, et non une table : le passage
+    est une propriété de la carte, il part avec elle. Rejouable :
+    `_ensure_column` n'ajoute que ce qui manque."""
+    logger.info("Migration SQLite v48 démarrée")
+    with conn:
+        _ensure_column(conn, "flashcards", "source_page", "INTEGER")
+        _ensure_column(conn, "flashcards", "source_quote", "TEXT")
+    logger.info("Migration SQLite v48 terminée")
 
 
 def _merge_subject(conn, old: str, new: str) -> None:

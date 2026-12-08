@@ -67,6 +67,8 @@ interface QaRecord {
   answer: string;
   /** Verdict et correction ; null tant que Clikoda n'a pas corrigé. */
   feedback: QaFeedback | null;
+  /** Signalée « Question incorrecte » : retirée, elle ne compte plus (B7). */
+  flagged?: boolean;
 }
 
 interface Message {
@@ -304,6 +306,9 @@ export function ClikodaPanel({
   // Miroirs de l'état Q&R pour les gestionnaires du socket (fermetures figées).
   const liveQaIdRef = useRef<number | null>(null);
   liveQaIdRef.current = liveQaId;
+  // La dernière question corrigée : la seule que « Question incorrecte » peut
+  // retirer (le serveur ne connaît qu'elle, B7). Encadré en jeu ou déjà clos.
+  const [flaggableQaId, setFlaggableQaId] = useState<number | null>(null);
   const messagesRef = useRef<Message[]>([]);
   messagesRef.current = messages;
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -381,6 +386,16 @@ export function ClikodaPanel({
     endQa();
     applyMask(null);
     onZoneRef.current?.(null, pageRef.current);
+  }
+
+  /** « Question incorrecte » (B7) : la dernière question corrigée est retirée
+   *  côté serveur — question, réponses, flashcard automatique, effet sur les
+   *  jauges. L'encadré reste dans le fil, marqué retiré. */
+  function flagQa() {
+    const id = flaggableQaId;
+    if (id === null || !sendRaw({ type: "flag_question" })) return;
+    patchQa(id, { flagged: true });
+    setFlaggableQaId(null);
   }
 
   useEffect(() => {
@@ -509,6 +524,7 @@ export function ClikodaPanel({
             },
           });
         }
+        setFlaggableQaId(liveQaIdRef.current);
         // La réponse est donnée : on rend le passage masqué.
         applyMask(null);
         if (Array.isArray(evt.highlights) && evt.highlights.length) {
@@ -528,6 +544,15 @@ export function ClikodaPanel({
         // lecture seule, et la zone cadrée est rendue au lecteur. Une réponse
         // partielle ou fausse garde ses boutons : il y a encore une suite à choisir.
         if (reflective || evt.verdict === "correct") closeQa();
+      } else if (evt.type === "question_flagged") {
+        if (!evt.removed) return;
+        const text = evt.flashcard_removed
+          ? `${t("clikoda.question_flagged")} ${t("clikoda.question_flagged_card")}`
+          : t("clikoda.question_flagged");
+        setMessages((m) => [...m, { role: "system", text }]);
+        // Une question fausse ne garde ni le verrou ni l'encadré en jeu.
+        if (gatedRef.current) setGatedState(false);
+        if (liveQaIdRef.current !== null) closeQa();
       }
     };
     // Présence : fenêtre masquée ou application passée au second plan. C'est le
@@ -1059,6 +1084,8 @@ export function ClikodaPanel({
                   onSubmit={submitQa}
                   onNext={startQa}
                   onClose={closeQa}
+                  canFlag={m.qa.id === flaggableQaId && !m.qa.flagged}
+                  onFlag={flagQa}
                 />
               </div>
             ) : (
@@ -1377,6 +1404,8 @@ function QaCard({
   onSubmit,
   onNext,
   onClose,
+  canFlag = false,
+  onFlag,
 }: {
   record: QaRecord;
   /** En jeu : champ de réponse, puis boutons de suite. Sinon lecture seule. */
@@ -1388,6 +1417,9 @@ function QaCard({
   onSubmit: (answer: string) => void;
   onNext: () => void;
   onClose: () => void;
+  /** La dernière question corrigée : « Question incorrecte » peut la retirer. */
+  canFlag?: boolean;
+  onFlag?: () => void;
 }) {
   const t = useT();
   const { feedback } = record;
@@ -1472,6 +1504,22 @@ function QaCard({
                 </button>
               )}
             </div>
+          )}
+          {record.flagged ? (
+            <span style={{ fontSize: 11, color: "var(--muted)" }}>{t("clikoda.question_removed_label")}</span>
+          ) : (
+            canFlag &&
+            onFlag && (
+              <button
+                type="button"
+                onClick={onFlag}
+                title={t("clikoda.flag_question_title")}
+                data-testid="qa-flag"
+                style={{ alignSelf: "flex-start", background: "none", border: 0, padding: 0, fontSize: 11, color: "var(--muted)", textDecoration: "underline", cursor: "pointer" }}
+              >
+                {t("clikoda.flag_question")}
+              </button>
+            )
           )}
         </div>
       )}

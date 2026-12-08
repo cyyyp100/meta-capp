@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from config.settings import SELECTION_CARD_FIELD_MAX_CHARS, SELECTION_CARD_MAX_CARDS, SELECTION_CARD_QUOTE_MAX_CHARS
 from services import flashcard_check
 from services.flashcards import (
     create_flashcard,
+    create_selection_cards,
     delete_flashcards,
     find_flashcard,
     list_flashcards,
@@ -35,6 +37,25 @@ class FromExchangeBody(BaseModel):
     back: str
     doc_id: int | None = None
     page: int | None = None
+
+
+class SelectionProposeBody(BaseModel):
+    """Le passage sélectionné : plafonné ici, pas seulement dans l'interface (B8)."""
+
+    doc_id: int
+    quote: str = Field(min_length=1, max_length=SELECTION_CARD_QUOTE_MAX_CHARS)
+
+
+class SelectionCard(BaseModel):
+    front: str = Field(min_length=1, max_length=SELECTION_CARD_FIELD_MAX_CHARS)
+    back: str = Field(min_length=1, max_length=SELECTION_CARD_FIELD_MAX_CHARS)
+
+
+class SelectionSaveBody(BaseModel):
+    doc_id: int | None = None
+    page: int | None = Field(default=None, ge=1)
+    quote: str = Field(default="", max_length=SELECTION_CARD_QUOTE_MAX_CHARS)
+    cards: list[SelectionCard] = Field(min_length=1, max_length=SELECTION_CARD_MAX_CARDS)
 
 
 @router.get("")
@@ -123,6 +144,34 @@ def from_exchange(body: FromExchangeBody) -> dict:
         origin=(front, back),
     )
     return {"id": card_id, "front": final_front, "back": final_back, "created": already is None}
+
+
+@router.post("/from-selection/propose")
+def propose_from_selection(body: SelectionProposeBody) -> dict:
+    """« Clikoda propose » : une à trois cartes sur le passage sélectionné, à
+    relire et modifier avant de les garder. Rien n'est enregistré ici. Modèle
+    indisponible : liste vide, la carte rapide reste possible."""
+    from services.assistant import propose_selection_cards
+    from services.llm_bridge import run_llm_sync
+
+    try:
+        cards = run_llm_sync(lambda ok, err: propose_selection_cards(body.doc_id, body.quote, ok, err))
+    except Exception:
+        return {"cards": [], "error": "llm_unavailable"}
+    return {"cards": [{"front": c["front"], "back": c["back"]} for c in (cards or [])]}
+
+
+@router.post("/from-selection")
+def create_from_selection(body: SelectionSaveBody) -> dict:
+    """Garde les cartes relues par l'élève, avec le passage et sa page (B8).
+    Une carte déjà connue n'est pas recréée (`created: false`)."""
+    try:
+        cards = create_selection_cards(
+            body.doc_id, body.page, body.quote, [card.model_dump() for card in body.cards]
+        )
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Carte vide ou trop longue")
+    return {"cards": cards}
 
 
 @router.get("/suggestions")

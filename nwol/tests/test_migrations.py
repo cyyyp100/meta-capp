@@ -579,3 +579,36 @@ def test_v47_adds_flashcard_checks_and_keeps_the_cards(fresh_db, monkeypatch):
     assert get_check(card)["status"] == "ok"
     delete_flashcard(card)
     assert get_check(card) is None
+
+
+def test_v48_gives_cards_a_source_passage_and_keeps_them(fresh_db, monkeypatch):
+    """Une base v47 avec des cartes : la migration ajoute `source_page` et
+    `source_quote` à `flashcards`, NULL pour les cartes existantes, qu'elle ne
+    réécrit pas. Une carte peut ensuite garder son passage. Rejouable."""
+    from db import get_connection, migrations
+    from db.flashcards import get_flashcard, save_flashcard
+    from db.schema import SCHEMA_SQL, ensure_default_user
+
+    conn = get_connection()
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 47)
+    with conn:
+        conn.executescript(SCHEMA_SQL)
+        migrations.run_migrations(conn)
+        ensure_default_user(conn)
+    old_card = save_flashcard(1, None, "Que vaut P(B) ?", "La probabilité totale.", source="manual")
+    assert "source_quote" not in {r["name"] for r in conn.execute("PRAGMA table_info(flashcards)")}
+
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 48)
+    with conn:
+        migrations.run_migrations(conn)
+        migrations.run_migrations(conn)  # rejouée : aucune erreur, rien ne change
+    assert _schema_version(conn) == 48
+    kept = get_flashcard(old_card)
+    assert kept["front"] == "Que vaut P(B) ?"
+    assert kept["source_page"] is None and kept["source_quote"] is None
+    with conn:
+        conn.execute(
+            "UPDATE flashcards SET source_page = 3, source_quote = 'La loi des probabilités totales…' WHERE id = ?",
+            (old_card,),
+        )
+    assert get_flashcard(old_card)["source_page"] == 3

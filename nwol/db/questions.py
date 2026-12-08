@@ -144,6 +144,15 @@ def get_question(question_id: int) -> dict | None:
     return question
 
 
+def delete_question(question_id: int) -> bool:
+    """Supprime une question ; ses réponses partent avec elle (ON DELETE
+    CASCADE), ses cartes et reformulations restent, détachées (SET NULL)."""
+    conn = get_connection()
+    with conn:
+        cur = conn.execute("DELETE FROM questions WHERE id=?", (int(question_id),))
+    return cur.rowcount > 0
+
+
 def get_questions_for_scope(doc_id: int, page_start: int, page_end: int) -> list[dict]:
     conn = get_connection()
     rows = conn.execute(

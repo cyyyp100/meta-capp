@@ -18,3 +18,12 @@ export const MATH_FORMULA_MAX_CHARS = 3000;
  * plutôt que laissé à la valeur par défaut d'une version future).
  */
 export const MATH_MAX_EXPAND = 1000;
+
+/**
+ * Flashcard depuis une sélection (B8) — copies des bornes du serveur
+ * (`SELECTION_CARD_*` de `nwol/config/settings.py`), qui les applique de toute
+ * façon : l'interface coupe le passage et limite les champs avant l'envoi.
+ */
+export const SELECTION_CARD_QUOTE_MAX_CHARS = 1500;
+export const SELECTION_CARD_FIELD_MAX_CHARS = 400;
+export const SELECTION_CARD_MAX_CARDS = 3;

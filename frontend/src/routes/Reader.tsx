@@ -17,6 +17,7 @@ import {
   type NotebookTarget,
 } from "../features/reader/annotations/NotebookDrawer";
 import { labelColor, labelName } from "../features/reader/annotations/palette";
+import { SelectionCardsDialog, type SelectionForCards } from "../features/reader/annotations/SelectionCardsDialog";
 import { loadToolPrefs, saveToolPrefs, SelectionToolbar } from "../features/reader/annotations/SelectionToolbar";
 import { useAnnotations } from "../features/reader/annotations/useAnnotations";
 import { ClikodaPanel, type QaMask } from "../features/reader/ClikodaPanel";
@@ -428,6 +429,15 @@ export function Reader() {
   function clearSelection() {
     window.getSelection()?.removeAllRanges();
     setSelection(null);
+  }
+
+  // Des flashcards sur le passage sélectionné (B8) : la fenêtre garde le
+  // passage et sa page, la sélection, elle, s'efface.
+  const [cardsSelection, setCardsSelection] = useState<SelectionForCards | null>(null);
+  function cardsFromSelection() {
+    if (!selection) return;
+    setCardsSelection({ docId: id, page: selection.page, text: selection.text });
+    clearSelection();
   }
 
   function removeContextChip(chipId: number) {
@@ -1913,6 +1923,7 @@ export function Reader() {
           Motion réécrit `transform` dès qu'il anime `y` : un centrage en
           `translateX(-50%)` inline disparaissait. La barre se centre par la
           valeur `x` de Motion, les bandeaux par un conteneur flex. */}
+      <SelectionCardsDialog selection={cardsSelection} onClose={() => setCardsSelection(null)} />
       <AnimatePresence>
         {selection && (
           <SelectionToolbar
@@ -1922,6 +1933,7 @@ export function Reader() {
             reduceMotion={Boolean(reduceMotion)}
             toolbarRef={toolbarRef}
             onContext={addSelectionToContext}
+            onFlashcard={demo ? undefined : cardsFromSelection}
             annotate={
               demo
                 ? undefined
