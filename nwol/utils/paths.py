@@ -15,10 +15,15 @@ _DRIVE_ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]")
 
 # Le chemin d'un document qu'une restauration garde SANS Y TOUCHER (B3) : un
 # chemin réseau, que l'application n'ouvre plus d'elle-même. `documents.path`
-# reçoit ce préfixe, qu'aucun chemin enregistré ne porte (« < » est interdit
-# dans un nom sous Windows, et ailleurs tout chemin enregistré est absolu). Le
-# document s'affiche introuvable ; le rouvrir lui rend un vrai chemin.
-UNVERIFIED_MARK = "<unverified>"
+# devient `<unverified:ID>` + le chemin d'origine : un préfixe qu'aucun chemin
+# enregistré ne porte (« < » est interdit dans un nom sous Windows, et ailleurs
+# tout chemin enregistré est absolu). L'identifiant du document rend la marque
+# UNIQUE, comme `documents.path` doit l'être : deux documents peuvent avoir eu le
+# même chemin d'origine (un document marqué, puis le même fichier du partage
+# rouvert après sa mise à jour, donc un autre document). Le document s'affiche
+# introuvable ; le rouvrir lui rend un vrai chemin.
+UNVERIFIED_PREFIX = "<unverified"
+_UNVERIFIED_MARK = re.compile(r"<unverified(?::\d+)?>")
 
 
 def _backslashed(path: str) -> str:
@@ -52,14 +57,19 @@ def is_absolute_anywhere(path: object) -> bool:
     )
 
 
-def mark_unverified(path: str) -> str:
-    return UNVERIFIED_MARK + path
+def mark_unverified(path: str, doc_id: int) -> str:
+    """La marque du document `doc_id` : une seule par document, même si le
+    chemin était déjà marqué (sous un autre identifiant, ou par une version
+    précédente)."""
+    return f"<unverified:{int(doc_id)}>{unverified_original(path)}"
 
 
 def is_unverified(path: object) -> bool:
-    return isinstance(path, str) and path.startswith(UNVERIFIED_MARK)
+    """Tout chemin qui commence comme une marque : jamais examiné."""
+    return isinstance(path, str) and path.startswith(UNVERIFIED_PREFIX)
 
 
 def unverified_original(path: str) -> str:
     """Le chemin d'origine d'un document marqué : de quoi dire où il était."""
-    return path[len(UNVERIFIED_MARK):] if is_unverified(path) else path
+    match = _UNVERIFIED_MARK.match(path) if isinstance(path, str) else None
+    return path[match.end():] if match else path

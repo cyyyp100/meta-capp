@@ -14,10 +14,12 @@
 #      récente que l'application (B1) ;
 #   3. ses triggers et ses vues sont supprimés (l'application n'en définit
 #      aucun), puis elle est migrée par les étapes du démarrage ;
-#   4. les chemins de ses documents sont vérifiés (`_check_document_paths`) ;
-#   5. une base neuve est construite par le code de l'application, et les
+#   4. une base neuve est construite par le code de l'application, et les
 #      données des tables de l'application y sont recopiées, colonne par
 #      colonne ; les lignes orphelines sont traitées comme SQLite l'aurait fait ;
+#   5. les chemins des documents sont vérifiés, et les chemins réseau marqués,
+#      dans cette base neuve et non dans la sauvegarde : sur exactement ce qui
+#      sera servi, dans le schéma de l'application (`_settle_document_paths`) ;
 #   6. la base en service est copiée (`nwol.db.pre-import-…`), puis remplacée
 #      par l'API backup : les connexions des autres fils restent valides. Si la
 #      mise en service échoue ensuite, la copie revient d'elle-même.
@@ -100,6 +102,16 @@ def too_large() -> RestoreRefused:
     return RestoreRefused("backup_size", "data.import_size")
 
 
+class RestoreUnfinished(DatabaseUnavailable):
+    """La base restaurée n'a pas pu être mise en service, et l'ancienne n'a pas
+    pu être remise : rien n'est servi jusqu'au prochain démarrage, qui reprendra
+    le schéma. Un état à part : le texte général (« rien n'a été modifié ») y
+    serait faux, la base ayant été remplacée."""
+
+    state = "restore_unfinished"
+    message_key = "db.restore_unfinished"
+
+
 def _unusable() -> RestoreRefused:
     return RestoreRefused("backup_unusable", "data.import_unusable")
 
@@ -137,9 +149,9 @@ def import_db(content: bytes | bytearray) -> dict:
     try:
         candidate = workdir / "candidate.db"
         _write_private(candidate, content)
-        unverified = _prepare(candidate)
+        _prepare(candidate)
         rebuilt = workdir / "rebuilt.db"
-        _rebuild(candidate, rebuilt)
+        unverified = _rebuild(candidate, rebuilt)
         safety = _replace_live_database(rebuilt)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -155,9 +167,13 @@ def _write_private(path: Path, content: bytes | bytearray) -> None:
         out.write(content)
 
 
-def _prepare(candidate: Path) -> int:
-    """Étapes 2 à 4, sur la copie de la sauvegarde. Renvoie le nombre de
-    documents dont le chemin est gardé sans y toucher."""
+def _prepare(candidate: Path) -> None:
+    """Étapes 2 et 3, sur la copie de la sauvegarde.
+
+    Les chemins des documents ne s'y vérifient PAS : son schéma est celui de son
+    auteur, et un `UPDATE` peut y être ignoré sans erreur (`id` NULL hors clé
+    primaire, `ON CONFLICT IGNORE`…). Ils se vérifient dans la base reconstruite
+    (`_settle_document_paths`), sur exactement ce qui sera servi."""
     conn = sqlite3.connect(str(candidate))
     try:
         conn.row_factory = sqlite3.Row
@@ -169,23 +185,11 @@ def _prepare(candidate: Path) -> int:
             _drop_code(conn)
             conn.execute("PRAGMA foreign_keys=ON")
             upgrade_schema(conn)
-            documents = [(row[0], row[1]) for row in conn.execute("SELECT id, path FROM documents")]
         except Exception as exc:
             # Une table à qui manque une colonne, une migration qui bute sur
             # une donnée : la base ne pourrait pas servir.
             logger.warning("Sauvegarde refusée, migration impossible : %s", exc)
             raise _unusable() from exc
-        to_mark = _check_document_paths(documents)
-        if to_mark:
-            try:
-                with conn:
-                    conn.executemany(
-                        "UPDATE documents SET path = ? WHERE id = ?",
-                        [(mark_unverified(path), doc_id) for doc_id, path in to_mark],
-                    )
-            except sqlite3.Error as exc:
-                raise _unusable() from exc
-        return len(to_mark)
     finally:
         conn.close()
 
@@ -239,12 +243,38 @@ def _drop_code(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def _check_document_paths(documents: list[tuple]) -> list[tuple]:
-    """Étape 4 : ce que la sauvegarde fera ouvrir. Renvoie les documents dont
-    le chemin sera gardé sans y toucher.
+def _settle_document_paths(conn: sqlite3.Connection) -> int:
+    """Étape 5, dans la base reconstruite : ce que la sauvegarde fera ouvrir.
+    Renvoie le nombre de documents gardés sans y toucher (chemins réseau).
+
+    Ici, le schéma est celui de l'application : ce qui est vérifié est
+    exactement ce qui sera servi. Chaque marque porte l'identifiant de son
+    document, donc aucune ne peut entrer en conflit avec une autre ; chaque
+    `UPDATE` doit porter sur sa ligne ; et à la fin, plus aucun chemin réseau
+    sans marque ne doit rester, sinon la sauvegarde est refusée."""
+    documents = conn.execute("SELECT id, path FROM main.documents").fetchall()
+    _check_document_paths(documents)
+    marked = 0
+    for doc_id, path in documents:
+        if not (is_unverified(path) or is_network_path(path)):
+            continue
+        marked += 1
+        mark = mark_unverified(path, doc_id)
+        if mark != path:
+            changed = conn.execute("UPDATE main.documents SET path = ? WHERE id = ?", (mark, doc_id)).rowcount
+            if changed != 1:
+                raise _unusable()
+    for (path,) in conn.execute("SELECT path FROM main.documents"):
+        if is_network_path(path) and not is_unverified(path):
+            raise _unsafe_path()
+    return marked
+
+
+def _check_document_paths(documents: list[tuple]) -> None:
+    """Ce que la sauvegarde fera ouvrir, document par document.
 
     - Un chemin réseau ou de périphérique : gardé, mais marqué
-      (`utils/paths.UNVERIFIED_MARK`). Sous Windows, le simple fait de lister la
+      (`utils/paths.mark_unverified`). Sous Windows, le simple fait de lister la
       bibliothèque contactait l'hôte nommé, avec les identifiants de
       l'utilisateur ; or un vrai document peut être sur un partage (ouvert par
       Fichier ▸ Ouvrir un document, qui ne passe pas par S2). Marqué, il
@@ -261,13 +291,9 @@ def _check_document_paths(documents: list[tuple]) -> list[tuple]:
     from services import code_reader, onboarding, uploads
 
     demo = os.path.normcase(onboarding.working_copy_path())
-    to_mark: list[tuple] = []
-    for doc_id, path in documents:
-        if is_unverified(path):
-            continue  # déjà marqué par une restauration précédente
-        if isinstance(path, str) and "\x00" not in path and is_network_path(path):
-            to_mark.append((doc_id, path))
-            continue
+    for _doc_id, path in documents:
+        if is_unverified(path) or is_network_path(path):
+            continue  # marqué par `_settle_document_paths`, jamais examiné
         if not is_absolute_anywhere(path):
             raise _unsafe_path()
         try:
@@ -276,14 +302,12 @@ def _check_document_paths(documents: list[tuple]) -> list[tuple]:
             continue
         if os.path.normcase(path) == demo or uploads.is_upload(path):
             continue
-        is_document = path.lower().endswith(".pdf") or code_reader.is_code_file(path)
-        if not (stat.S_ISREG(st.st_mode) and is_document):
+        if not (stat.S_ISREG(st.st_mode) and code_reader.is_openable(path)):
             raise _unsafe_path()
-    return to_mark
 
 
-def _rebuild(candidate: Path, rebuilt: Path) -> None:
-    """Étape 5 : une base neuve, construite par le code de l'application, où
+def _rebuild(candidate: Path, rebuilt: Path) -> int:
+    """Étape 4 : une base neuve, construite par le code de l'application, où
     l'on recopie les données des tables de l'application. Tous les noms des
     requêtes viennent de son schéma à elle : la sauvegarde ne fournit que des
     valeurs. Une donnée qui ne tient pas dans ce schéma (colonne obligatoire
@@ -293,7 +317,9 @@ def _rebuild(candidate: Path, rebuilt: Path) -> None:
     Les compteurs d'identifiants sont ceux de la sauvegarde ET de la base en
     service, au plus haut : un identifiant déjà donné n'est jamais redonné, ni
     à une ligne que la sauvegarde référence encore sans clé étrangère, ni à un
-    travail de fond encore en cours sur la base remplacée."""
+    travail de fond encore en cours sur la base remplacée.
+
+    Renvoie le nombre de documents gardés sans y toucher (`_settle_document_paths`)."""
     live = db.get_connection()
     live_counters = _identifier_counters(live, "main")
     conn = _new_database(rebuilt, _page_size(live))
@@ -307,6 +333,10 @@ def _rebuild(candidate: Path, rebuilt: Path) -> None:
                 if table == "schema_version":
                     continue
                 theirs = set(_columns(conn, "restored", table))
+                if _required_columns(conn, table) - theirs:
+                    # Une colonne obligatoire absente (`documents` sans `path`) :
+                    # ce n'est pas une base de l'application, même vide.
+                    raise _unusable()
                 shared = ", ".join(_quoted(c) for c in _columns(conn, "main", table) if c in theirs)
                 # Une ligne écrite par une migration (préréglages) : la copie
                 # migrée l'a aussi, ou l'élève l'avait supprimée.
@@ -320,6 +350,7 @@ def _rebuild(candidate: Path, rebuilt: Path) -> None:
             # ferait sinon effacer tout ce qui le référence (17 clés).
             ensure_default_user(conn)
             orphans = _drop_orphans(conn)
+            unverified = _settle_document_paths(conn)
             _keep_counters(conn, counters)
         if orphans:
             logger.info("Restauration : %d ligne(s) orpheline(s) effacée(s) ou détachée(s).", orphans)
@@ -330,6 +361,7 @@ def _rebuild(candidate: Path, rebuilt: Path) -> None:
         raise _unusable() from exc
     finally:
         conn.close()
+    return unverified
 
 
 def _drop_orphans(conn: sqlite3.Connection) -> int:
@@ -401,7 +433,7 @@ def _replace_live_database(rebuilt: Path) -> str | None:
             logger.critical("Copie de sécurité non remise : %s", safety, exc_info=True)
             # Ni la base restaurée, complète, ni l'ancienne : on ne sert plus
             # rien jusqu'au prochain démarrage, qui reprendra le schéma.
-            db.refuse(DatabaseUnavailable("restauration inachevée"))
+            db.refuse(RestoreUnfinished("restauration inachevée"))
             raise RestoreRefused("backup_not_recovered", "data.import_not_recovered") from exc
         finally:
             _forget_document_caches()
@@ -558,6 +590,16 @@ def _app_tables(conn: sqlite3.Connection) -> list[str]:
 
 def _columns(conn: sqlite3.Connection, schema: str, table: str) -> list[str]:
     return [row[1] for row in conn.execute(f"PRAGMA {schema}.table_info({_quoted(table)})")]
+
+
+def _required_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    """Les colonnes de l'application sans lesquelles une ligne ne tient pas :
+    NOT NULL, sans valeur par défaut, hors clé primaire."""
+    return {
+        row[1]
+        for row in conn.execute(f"PRAGMA main.table_info({_quoted(table)})")
+        if row[3] and row[4] is None and not row[5]
+    }
 
 
 def _max_identifier(conn: sqlite3.Connection) -> int:

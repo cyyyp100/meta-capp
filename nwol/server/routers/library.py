@@ -164,7 +164,7 @@ def _checked_import_path(raw: str) -> str:
 
     if not raw or not os.path.isfile(raw):
         raise HTTPException(status_code=400, detail="Fichier introuvable")
-    if not raw.lower().endswith(".pdf") and not code_reader.is_code_file(raw):
+    if not code_reader.is_openable(raw):
         raise HTTPException(status_code=400, detail="Format non pris en charge (PDF ou fichier de code)")
     # S2 : confinement aux dossiers utilisateur (realpath, symlinks résolus).
     if not import_path_allowed(raw):
@@ -181,7 +181,7 @@ async def _receive_upload(request: Request, filename: str) -> tuple[str, bool]:
     from services import code_reader, uploads
 
     name = uploads.safe_filename(filename)
-    if not name.lower().endswith(".pdf") and not code_reader.is_code_file(name):
+    if not code_reader.is_openable(name):
         raise HTTPException(status_code=400, detail="Format non pris en charge (PDF ou fichier de code)")
 
     spool = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)

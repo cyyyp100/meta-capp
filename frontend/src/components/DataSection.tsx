@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/dialog";
 
 import { api, ApiError } from "../api/client";
+import { queryClient } from "../api/queryClient";
 import { useT } from "../i18n";
 import { Card } from "./Card";
 
@@ -68,6 +69,12 @@ export function DataSection() {
       // d'un fichier invalide.
       const key = e instanceof ApiError && e.code ? RESTORE_REFUSALS.get(e.code) : undefined;
       toast.error(t(key ?? "data.import_error"));
+      // La base a été remplacée puis la restauration s'est arrêtée : le
+      // serveur la refuse désormais. L'écran de refus doit le dire maintenant,
+      // pas au prochain lancement (`DatabaseGate` ne relit l'état qu'à la demande).
+      if (e instanceof ApiError && e.code === "backup_not_recovered") {
+        void queryClient.invalidateQueries({ queryKey: ["database-state"] });
+      }
     }
   }
 

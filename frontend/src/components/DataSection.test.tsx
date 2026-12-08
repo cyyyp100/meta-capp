@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/components/ui/confirm";
 
 import { api, ApiError } from "../api/client";
+import { queryClient } from "../api/queryClient";
 import { useLangStore } from "../i18n";
 import { DataSection } from "./DataSection";
 
@@ -46,9 +47,26 @@ describe("DataSection — restauration", () => {
     await restore(new File(["SQLite format 3"], "piegee.db"));
     await waitFor(() =>
       expect(error).toHaveBeenCalledWith(
-        "Cette sauvegarde désigne des fichiers que Meta-Capp n'ouvrirait pas : un chemin réseau, ou un fichier hors de ton dossier personnel. Rien n'a été restauré.",
+        "Cette sauvegarde désigne des fichiers que Meta-Capp n'ouvrirait pas : un chemin incomplet, ou un fichier qui n'est ni un PDF ni un fichier de code. Rien n'a été restauré.",
       ),
     );
+  });
+
+  it("fait relire l'état de la base quand une restauration s'est arrêtée en chemin", async () => {
+    vi.spyOn(api, "importDb").mockRejectedValue(new ApiError("refus", 400, "backup_not_recovered"));
+    vi.spyOn(toast, "error").mockImplementation(() => 0);
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
+    await restore(new File(["SQLite format 3"], "sauvegarde.db"));
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["database-state"] }));
+  });
+
+  it("ne fait rien relire pour un refus qui laisse la base intacte", async () => {
+    vi.spyOn(api, "importDb").mockRejectedValue(new ApiError("refus", 400, "backup_failed"));
+    const error = vi.spyOn(toast, "error").mockImplementation(() => 0);
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
+    await restore(new File(["SQLite format 3"], "sauvegarde.db"));
+    await waitFor(() => expect(error).toHaveBeenCalled());
+    expect(invalidate).not.toHaveBeenCalled();
   });
 
   it("dit qu'une restauration ratée a laissé les données telles quelles", async () => {
@@ -67,7 +85,7 @@ describe("DataSection — restauration", () => {
     await restore(new File(["SQLite format 3"], "sauvegarde.db"));
     await waitFor(() =>
       expect(info).toHaveBeenCalledWith(
-        "2 document(s) de cette sauvegarde sont sur un partage réseau : Meta-Capp ne les ouvre plus de lui-même. Rouvre-les par Fichier ▸ Ouvrir un document… pour les retrouver.",
+        "2 document(s) de cette sauvegarde sont sur un partage réseau : Meta-Capp ne les ouvre plus de lui-même. Rouvre-les par Fichier ▸ Ouvrir un document…, ou par « Importer » sur l'accueil, pour les retrouver.",
       ),
     );
   });

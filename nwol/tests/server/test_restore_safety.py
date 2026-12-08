@@ -9,6 +9,7 @@ reproduit sur une base isolée, avec des données factices et des fichiers sous
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -356,6 +357,144 @@ def test_reopening_a_marked_document_gives_it_back_its_history(client, tmp_path,
     assert [(doc["id"], doc["file_missing"]) for doc in docs] == [(31, False)]
 
 
+ATTACKER_SHARE = r"\\attacker.example\s\cours.pdf"
+
+
+def _redefine_documents(path: Path, before: str, after: str) -> None:
+    """Refait la table `documents` de la sauvegarde avec un autre schéma, comme
+    son auteur le peut : `before` → `after` dans son `CREATE TABLE`."""
+    conn = sqlite3.connect(str(path))
+    try:
+        sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='documents'").fetchone()[0]
+        forged = re.sub(before, after, sql, count=1)
+        assert forged != sql, sql
+        conn.executescript(
+            "PRAGMA foreign_keys=OFF; ALTER TABLE documents RENAME TO documents_old; "
+            + forged + "; DROP TABLE documents_old;"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _no_network_path_is_ever_examined(client, monkeypatch, content: bytes):
+    """Restaure, puis liste la bibliothèque : aucun chemin réseau ne doit être
+    examiné, et chacun doit être marqué dans la base en service."""
+    import db
+    from utils.paths import is_network_path, is_unverified
+
+    examined: list[str] = []
+    real_stat = os.stat
+
+    def guarded_stat(path, *args, **kwargs):
+        if is_network_path(os.fspath(path)):
+            examined.append(os.fspath(path))
+        return real_stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "stat", guarded_stat)
+        res = client.post("/api/data/import", content=content)
+        client.get("/api/library/documents")
+        client.get("/api/library/recent")
+    paths = [row[0] for row in db.get_connection().execute("SELECT path FROM documents")]
+    assert examined == []
+    assert not [p for p in paths if is_network_path(p) and not is_unverified(p)], paths
+    return res
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        ("id INT PRIMARY KEY"),          # pas un alias de rowid : NULL accepté
+        ("id INTEGER UNIQUE"),           # pas de clé primaire du tout
+    ],
+)
+def test_a_null_document_id_cannot_dodge_the_network_mark(client, tmp_path, monkeypatch, schema):
+    """Relectures de B3 : le marquage se faisait dans le schéma de la
+    sauvegarde. `WHERE id = NULL` n'y touchait aucune ligne, puis la base neuve
+    donnait un identifiant au NULL — et le chemin réseau entrait, brut."""
+    backup = _export(client, tmp_path)
+    _redefine_documents(backup, r"id\s+INTEGER PRIMARY KEY AUTOINCREMENT", schema)
+    content = _forge(
+        backup,
+        sql="INSERT INTO documents (id, path, filename, page_count) VALUES (NULL, ?, 'cours.pdf', 1)",
+        params=(ATTACKER_SHARE,),
+    )
+    res = _no_network_path_is_ever_examined(client, monkeypatch, content)
+    assert res.status_code == 200 and res.json()["unverified_documents"] == 1
+
+
+def test_a_conflict_clause_cannot_dodge_the_network_mark(client, tmp_path, monkeypatch):
+    """`ON CONFLICT IGNORE` et une ligne leurre déjà marquée : l'UPDATE du
+    marquage était ignoré sans erreur dans le schéma de la sauvegarde."""
+    backup = _export(client, tmp_path)
+    _redefine_documents(backup, r"path\s+TEXT UNIQUE NOT NULL", "path TEXT UNIQUE ON CONFLICT IGNORE NOT NULL")
+    content = _forge(
+        backup,
+        script=(
+            "INSERT INTO documents (id, path, filename, page_count) VALUES (1, '%s', 'cours.pdf', 1);"
+            "INSERT INTO documents (id, path, filename, page_count) VALUES (2, '<unverified>%s', 'leurre.pdf', 1);"
+        ) % (ATTACKER_SHARE, ATTACKER_SHARE),
+    )
+    res = _no_network_path_is_ever_examined(client, monkeypatch, content)
+    assert res.status_code == 200 and res.json()["unverified_documents"] == 2
+
+
+def test_a_forged_mark_never_hides_a_raw_network_path(client, tmp_path, monkeypatch):
+    """Une marque d'une autre forme, ou celle d'un autre document : elle est
+    refaite au nom de SON document, jamais prise pour la preuve d'un marquage."""
+    import db
+
+    backup = _export(client, tmp_path)
+    content = _forge(
+        backup,
+        script=(
+            "INSERT INTO documents (id, path, filename, page_count) VALUES (7, '<unverified:9>%s', 'a.pdf', 1);"
+            "INSERT INTO documents (id, path, filename, page_count) VALUES (9, '%s', 'b.pdf', 1);"
+        ) % (ATTACKER_SHARE, ATTACKER_SHARE),
+    )
+    res = _no_network_path_is_ever_examined(client, monkeypatch, content)
+    assert res.status_code == 200
+    rows = dict(db.get_connection().execute("SELECT id, path FROM documents").fetchall())
+    assert rows == {7: f"<unverified:7>{ATTACKER_SHARE}", 9: f"<unverified:9>{ATTACKER_SHARE}"}
+
+
+def test_the_learners_own_backup_with_a_reopened_share_document_is_restored(client, tmp_path):
+    """Un document du partage marqué par une restauration, puis le même fichier
+    rouvert après sa mise à jour (autre empreinte, donc un nouveau document au
+    même chemin). Une marque identique pour les deux heurtait `UNIQUE(path)` :
+    la propre sauvegarde de l'élève était refusée."""
+    import db
+    from utils.paths import mark_unverified
+
+    share = r"\\serveur\partage\cours.pdf"
+    conn = db.get_connection()
+    with conn:
+        conn.execute(
+            "INSERT INTO documents (id, path, filename, page_count, content_hash) VALUES (1, ?, 'cours.pdf', 3, 'ancien')",
+            (mark_unverified(share, 1),),
+        )
+        conn.execute(
+            "INSERT INTO documents (id, path, filename, page_count, content_hash) VALUES (2, ?, 'cours.pdf', 4, 'nouveau')",
+            (share,),
+        )
+    res = client.post("/api/data/import", content=_export(client, tmp_path).read_bytes())
+    assert res.status_code == 200, res.json()
+    assert res.json()["unverified_documents"] == 2
+
+
+def test_marks_are_unique_per_document_and_keep_the_original_path():
+    from utils.paths import is_unverified, mark_unverified, unverified_original
+
+    share = r"\\serveur\partage\cours.pdf"
+    first, second = mark_unverified(share, 1), mark_unverified(share, 2)
+    assert first != second and is_unverified(first) and is_unverified(second)
+    assert unverified_original(first) == unverified_original(second) == share
+    assert mark_unverified(first, 5) == f"<unverified:5>{share}"  # refaite, jamais empilée
+    assert unverified_original(f"<unverified>{share}") == share  # forme des premiers commits de B3
+    assert unverified_original("/home/eleve/cours.pdf") == "/home/eleve/cours.pdf"
+
+
 @pytest.mark.parametrize(
     "forged", ["../../../../../../etc/hosts", "cours.pdf", r"\Windows\win.ini", "C:cours.pdf"]
 )
@@ -600,8 +739,10 @@ def test_a_restore_whose_rollback_fails_closes_the_database(client, tmp_path, mo
     res = client.post("/api/data/import", content=content)
     assert res.status_code == 400
     assert res.json()["code"] == "backup_not_recovered"
-    assert client.get("/api/health/database").json()["state"] == "unavailable"
-    assert client.get("/api/library/documents").status_code == 503
+    # Un état à part : « rien n'a été modifié » serait faux, la base a été remplacée.
+    assert client.get("/api/health/database").json()["state"] == "restore_unfinished"
+    refused = client.get("/api/library/documents")
+    assert refused.status_code == 503 and refused.json()["code"] == "db_restore_unfinished"
 
 
 # ── Piste : « Tout effacer » bloqué, ou incomplet, par une base restaurée ──────

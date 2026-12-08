@@ -55,6 +55,7 @@ export type DatabaseState =
   | { state: "ok" }
   | { state: "too_new"; found: number; supported: number; download_url: string }
   | { state: "backup_failed" }
+  | { state: "restore_unfinished" }
   | { state: "unavailable" };
 
 export interface DocumentSummary {

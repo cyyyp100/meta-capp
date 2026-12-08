@@ -88,7 +88,7 @@ def file_missing(path: str | None) -> bool:
     répond plus) ne sont pas un déplacement : proposer de « localiser » un
     fichier resté en place serait faux. Un chemin vide ou invalide ne désigne
     aucun fichier. Un chemin qu'une restauration a gardé sans y toucher
-    (`utils/paths.UNVERIFIED_MARK`) n'est jamais examiné."""
+    (`utils/paths.mark_unverified`) n'est jamais examiné."""
     if not path or is_unverified(path):
         return True
     try:

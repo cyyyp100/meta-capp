@@ -145,6 +145,10 @@ STRINGS: dict[str, dict[str, str]] = {
         # Base refusée (server/database_guard) et restauration refusée
         # (services/data_export) : la base n'a pas été touchée.
         "db.unavailable": "Meta-Capp ne peut pas ouvrir tes données : rien n'a été modifié.",
+        "db.restore_unfinished": (
+            "La restauration s'est arrêtée en chemin : relance Meta-Capp pour la terminer. "
+            "Tes données d'avant sont dans la copie de sécurité, à côté de la base."
+        ),
         "db.too_new": (
             "Tes données ont été enregistrées par une version plus récente de Meta-Capp. "
             "Mets à jour Meta-Capp pour les retrouver : cette version n'y touche pas."
@@ -165,8 +169,8 @@ STRINGS: dict[str, dict[str, str]] = {
         # Restauration sûre (B3) : sauf `import_not_recovered`, rien n'a changé.
         "data.import_unusable": "Cette sauvegarde ne peut pas servir à Meta-Capp : rien n'a été restauré.",
         "data.import_unsafe_path": (
-            "Cette sauvegarde désigne des fichiers que Meta-Capp n'ouvrirait pas : un chemin réseau, "
-            "ou un fichier hors de ton dossier personnel. Rien n'a été restauré."
+            "Cette sauvegarde désigne des fichiers que Meta-Capp n'ouvrirait pas : un chemin incomplet, "
+            "ou un fichier qui n'est ni un PDF ni un fichier de code. Rien n'a été restauré."
         ),
         "data.import_safety_failed": (
             "La copie de sécurité de tes données n'a pas pu être faite (disque plein ?) : "
@@ -385,6 +389,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "annotations.error.position": "Invalid sticky note position.",
         "library.file_missing": "File not found: it was moved, renamed or deleted since the import.",
         "db.unavailable": "Meta-Capp cannot open your data: nothing was changed.",
+        "db.restore_unfinished": (
+            "The restore stopped halfway: restart Meta-Capp to finish it. "
+            "Your previous data is in the safety copy, next to the database."
+        ),
         "db.too_new": (
             "Your data was saved by a newer version of Meta-Capp. "
             "Update Meta-Capp to get it back: this version leaves it untouched."
@@ -404,8 +412,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "data.import_bad_version": "Invalid backup: its data version cannot be read.",
         "data.import_unusable": "This backup cannot be used by Meta-Capp: nothing was restored.",
         "data.import_unsafe_path": (
-            "This backup points to files Meta-Capp would not open: a network path, "
-            "or a file outside your home folder. Nothing was restored."
+            "This backup points to files Meta-Capp would not open: an incomplete path, "
+            "or a file that is neither a PDF nor a code file. Nothing was restored."
         ),
         "data.import_safety_failed": (
             "The safety copy of your data could not be made (full disk?): nothing was restored."
