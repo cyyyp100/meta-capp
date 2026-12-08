@@ -483,6 +483,38 @@ def test_the_learners_own_backup_with_a_reopened_share_document_is_restored(clie
     assert res.json()["unverified_documents"] == 2
 
 
+@pytest.mark.parametrize("version", [1, 20, 34, 40, 46])
+def test_a_genuine_older_backup_is_restored(client, tmp_path, monkeypatch, version):
+    """Une vraie base d'une version précédente — schéma de départ, puis les
+    migrations jusqu'à `version` : ses tables et ses colonnes sont celles de son
+    époque. Restaurée, elle est migrée puis recopiée, et aucune colonne
+    obligatoire ne lui manque (`_required_columns` ne refuse que les bases
+    forgées ou abîmées)."""
+    from db import migrations
+    from db.schema import SCHEMA_SQL, ensure_default_user
+
+    path = tmp_path / f"v{version}.db"
+    conn = sqlite3.connect(str(path))
+    conn.row_factory = sqlite3.Row
+    with monkeypatch.context() as patched:
+        patched.setattr(migrations, "TARGET_SCHEMA_VERSION", version)
+        with conn:
+            conn.executescript(SCHEMA_SQL)
+            migrations.run_migrations(conn)
+            ensure_default_user(conn)
+    with conn:
+        conn.execute(
+            "INSERT INTO documents (path, filename, page_count) VALUES (?, 'ancien.pdf', 2)",
+            (str(tmp_path / "absent.pdf"),),
+        )
+    conn.close()
+
+    res = client.post("/api/data/import", content=path.read_bytes())
+
+    assert res.status_code == 200, res.json()
+    assert _filenames() == ["ancien.pdf"]
+
+
 def test_marks_are_unique_per_document_and_keep_the_original_path():
     from utils.paths import is_unverified, mark_unverified, unverified_original
 
