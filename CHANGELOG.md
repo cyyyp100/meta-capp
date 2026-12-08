@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The app window only ever shows Meta-Capp.** A file or a link dropped on the
+  window, or a link that led elsewhere, could replace the app with another page,
+  which then had access to the app's file picker; a local HTML file could also read
+  other files of the computer. Such a page is now replaced by the app at once, file
+  pages can no longer read anything, and the window refuses files dropped outside
+  the places made for them.
+- **Other accounts of the same computer are kept out.** A family computer or a
+  school machine often has several accounts, and they all share `127.0.0.1`:
+  - in browser mode, the launch token no longer lives in a cookie, which every
+    program listening on `127.0.0.1` could read; it travels with each request
+    instead, and a link can no longer replace it;
+  - a second launch hands the token to an already running Meta-Capp only once it
+    has proved it knows it: a program of another account holding the app's port
+    first no longer receives it, nor opens its page in the app's window;
+  - `--server-only` now always requires the launch token;
+  - on Linux, the local server refuses connections opened by another account, and
+    nothing is sent to an Ollama run by another account. On macOS and Windows, an
+    Ollama started by another account is not detected (see `SECURITY.md`).
 - **A restored backup can no longer act on your computer.** Restoring a backup
   made by someone else could make Meta-Capp delete one of your files at the
   next start, contact a network share named in it (on Windows, with your
