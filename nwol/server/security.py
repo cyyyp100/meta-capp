@@ -26,6 +26,7 @@ import secrets
 from pathlib import Path
 
 from server.config import DEV_ORIGINS, HOST, PORT
+from utils.paths import is_network_path
 
 # Hôtes loopback acceptés (avec le port du serveur).
 ALLOWED_HOSTS = {
@@ -268,8 +269,11 @@ def import_path_allowed(path: str) -> bool:
     racines autorisées.
 
     Résout les liens symboliques (`realpath`) : un lien home -> /etc/x.pdf est
-    rejeté car la cible résolue sort des racines."""
-    if not path or ".." in Path(path).parts:
+    rejeté car la cible résolue sort des racines.
+
+    Un chemin réseau est rejeté AVANT toute résolution, sur son seul texte :
+    sous Windows, résoudre `\\\\hôte\\partage\\…` contacte l'hôte (B3)."""
+    if not path or is_network_path(path) or ".." in Path(path).parts:
         return False
     real = Path(os.path.realpath(path))
     if not real.is_file():

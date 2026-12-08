@@ -1,0 +1,65 @@
+# utils/paths.py — Classer un chemin sans jamais toucher au disque ni au réseau.
+#
+# Sous Windows, le moindre accès à un chemin réseau (`os.stat`, `realpath`)
+# peut contacter l'hôte qu'il nomme et lui présenter les identifiants de
+# l'utilisateur (NTLM). Un chemin qui vient d'ailleurs, celui d'une sauvegarde
+# restaurée par exemple, se classe donc d'abord ici, par son seul texte.
+from __future__ import annotations
+
+import re
+
+# `\\?\C:\…` : un chemin local long, que `realpath` peut rendre sous Windows
+# au-delà de 260 caractères. C'est le seul préfixe `\\` qui reste sur la machine.
+_LOCAL_LONG_PATH = re.compile(r"\\\\\?\\[A-Za-z]:\\")
+_DRIVE_ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]")
+
+# Le chemin d'un document qu'une restauration garde SANS Y TOUCHER (B3) : un
+# chemin réseau, que l'application n'ouvre plus d'elle-même. `documents.path`
+# reçoit ce préfixe, qu'aucun chemin enregistré ne porte (« < » est interdit
+# dans un nom sous Windows, et ailleurs tout chemin enregistré est absolu). Le
+# document s'affiche introuvable ; le rouvrir lui rend un vrai chemin.
+UNVERIFIED_MARK = "<unverified>"
+
+
+def _backslashed(path: str) -> str:
+    return path.lstrip().replace("/", "\\")
+
+
+def is_network_path(path: object) -> bool:
+    """Un chemin réseau ou de périphérique, quelle que soit son écriture :
+    `\\\\hôte\\partage`, `//hôte/partage`, `\\\\?\\UNC\\…`, `\\\\.\\pipe\\…`,
+    `\\??\\…`. Vaut pour tous les systèmes."""
+    if not isinstance(path, str):
+        return False
+    head = _backslashed(path)
+    if _LOCAL_LONG_PATH.match(head):
+        return False
+    return head.startswith("\\\\") or head.startswith("\\??\\")
+
+
+def is_absolute_anywhere(path: object) -> bool:
+    """Un chemin absolu sur au moins un système (`/…` sous macOS et Linux,
+    `C:\\…` sous Windows), hors réseau.
+
+    Une sauvegarde d'une autre machine porte les chemins absolus de SON
+    système. Un chemin relatif (`../x`, `\\x`, `C:x`), lui, n'est jamais écrit
+    par l'application, qui enregistre des chemins résolus : il se lirait par
+    rapport au dossier courant du serveur."""
+    if not isinstance(path, str) or not path or "\x00" in path or is_network_path(path):
+        return False
+    return path.startswith("/") or bool(
+        _DRIVE_ABSOLUTE.match(path) or _LOCAL_LONG_PATH.match(path.replace("/", "\\"))
+    )
+
+
+def mark_unverified(path: str) -> str:
+    return UNVERIFIED_MARK + path
+
+
+def is_unverified(path: object) -> bool:
+    return isinstance(path, str) and path.startswith(UNVERIFIED_MARK)
+
+
+def unverified_original(path: str) -> str:
+    """Le chemin d'origine d'un document marqué : de quoi dire où il était."""
+    return path[len(UNVERIFIED_MARK):] if is_unverified(path) else path

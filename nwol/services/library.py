@@ -40,6 +40,7 @@ from pdf_viewer.page_renderer import clear_reader_cache as _clear_reader_cache
 from pdf_viewer.page_renderer import page_cache_dir as _page_cache_dir
 from pdf_viewer.page_renderer import render_page as _render_page
 from pdf_viewer.pdf_document import PdfDocument
+from utils.paths import is_unverified, unverified_original
 from utils.text import fold
 
 logger = logging.getLogger("services.library")
@@ -58,6 +59,7 @@ __all__ = [
     "page_words",
     "search_page",
     "clear_reader_cache",
+    "forget_all_page_texts",
     "forget_path_caches",
     "delete_document",
     "rename_document",
@@ -85,8 +87,9 @@ def file_missing(path: str | None) -> bool:
     vie privée de macOS) ou une erreur d'entrée-sortie (partage réseau qui ne
     répond plus) ne sont pas un déplacement : proposer de « localiser » un
     fichier resté en place serait faux. Un chemin vide ou invalide ne désigne
-    aucun fichier."""
-    if not path:
+    aucun fichier. Un chemin qu'une restauration a gardé sans y toucher
+    (`utils/paths.UNVERIFIED_MARK`) n'est jamais examiné."""
+    if not path or is_unverified(path):
         return True
     try:
         st = os.stat(path)
@@ -350,6 +353,13 @@ def clear_reader_cache(doc_id: int) -> None:
         _clear_reader_cache(doc["path"])
 
 
+def forget_all_page_texts() -> None:
+    """Oublie le texte de toutes les pages gardé en mémoire : la base vient
+    d'être remplacée (restauration, « Tout effacer »), et un document de la
+    nouvelle base peut reprendre l'identifiant d'un ancien."""
+    _PAGE_TEXT_CACHE.clear()
+
+
 def forget_path_caches(doc_id: int, path: str | None, engine: str | None) -> None:
     """Oublie tout ce qui a été dérivé du fichier à `path` pour ce document :
     texte de page en mémoire, PNG rendus (vignette comprise) et leur dossier,
@@ -478,6 +488,10 @@ def _last_known_folder(path: str | None) -> str | None:
     est celui des données de l'application, l'utilisateur ne l'a jamais choisi."""
     if not path:
         return None
+    if is_unverified(path):
+        # Un chemin réseau gardé par une restauration : son dossier d'origine,
+        # par le seul texte, sans jamais l'examiner.
+        return os.path.dirname(unverified_original(path)) or None
     from services import uploads
 
     if uploads.is_upload(path):

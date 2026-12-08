@@ -38,7 +38,8 @@ from db.version import DatabaseUnavailable
 logger = logging.getLogger("DB.backups")
 
 BACKUP_DIRNAME = "backups"
-_PARTIAL = ".partial"
+# Suffixe d'une copie en cours d'écriture (aussi celui de `services/data_export`).
+PARTIAL_SUFFIX = ".partial"
 
 
 class DatabaseBackupFailed(DatabaseUnavailable):
@@ -72,34 +73,47 @@ def backup_before_migration(conn: sqlite3.Connection, version: int) -> Path:
     migre. Lève DatabaseBackupFailed si la copie n'a pas pu être faite : la
     base n'a alors pas été touchée, et ne doit pas l'être."""
     folder = backups_dir()
-    partial: Path | None = None
     try:
         folder.mkdir(mode=0o700, exist_ok=True)
+        _make_private(folder)
         _discard(folder, partial_only=True)
         final = _new_path(folder, version)
-        partial = final.with_name(final.name + _PARTIAL)
-        os.close(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        if conn.in_transaction:
-            conn.commit()  # VACUUM est impossible dans une transaction
-        conn.execute("VACUUM INTO ?", (str(partial),))
-        # VACUUM INTO ne synchronise pas sa sortie : une coupure de courant
-        # pendant la migration ne doit pas emporter la copie avec elle.
-        with open(partial, "rb+") as copy:
-            os.fsync(copy.fileno())
-        os.replace(partial, final)
-        partial = None
-        _sync_folder(folder)
+        write_private_copy(conn, final)
     except (OSError, sqlite3.Error) as exc:
-        if partial is not None:
-            try:
-                partial.unlink(missing_ok=True)
-            except OSError:
-                pass
         logger.error("Copie de la base avant migration impossible : %s", exc)
         raise DatabaseBackupFailed(str(exc)) from exc
     logger.info("Base copiée avant migration (v%s) : %s/%s", version, BACKUP_DIRNAME, final.name)
     _rotate()
     return final
+
+
+def write_private_copy(conn: sqlite3.Connection, final: Path) -> None:
+    """Copie cohérente de la base de `conn` dans `final`. Partagée par les
+    copies d'avant migration et par celle d'avant une restauration
+    (services/data_export) : un seul soin, pas deux qui divergent.
+
+    Fichier créé VIDE en 0600 avant que SQLite y écrive (jamais lisible par un
+    autre compte, pas même un instant), sous un nom provisoire, synchronisé,
+    renommé, et le renommage synchronisé lui aussi. Lève OSError ou
+    sqlite3.Error ; la copie provisoire est alors effacée."""
+    partial = final.with_name(final.name + PARTIAL_SUFFIX)
+    try:
+        os.close(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        if conn.in_transaction:
+            conn.commit()  # VACUUM est impossible dans une transaction
+        conn.execute("VACUUM INTO ?", (str(partial),))
+        # VACUUM INTO ne synchronise pas sa sortie : une coupure de courant
+        # juste après ne doit pas emporter la copie avec elle.
+        with open(partial, "rb+") as copy:
+            os.fsync(copy.fileno())
+        os.replace(partial, final)
+    except BaseException:
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    _sync_folder(final.parent)
 
 
 def discard_all() -> None:
@@ -127,7 +141,7 @@ def _new_path(folder: Path, version: int) -> Path:
     for rank in range(1, 100):
         suffix = "" if rank == 1 else f"-{rank}"
         path = folder / f"{stem}-{stamp}{suffix}-v{version}.db"
-        if not path.exists() and not path.with_name(path.name + _PARTIAL).exists():
+        if not path.exists() and not path.with_name(path.name + PARTIAL_SUFFIX).exists():
             return path
     raise OSError("trop de copies de la base dans la même seconde")
 
@@ -149,7 +163,7 @@ def _discard(folder: Path, *, partial_only: bool) -> None:
     pattern = _name_pattern()
     for path in folder.iterdir():
         name = path.name
-        partial = name.endswith(_PARTIAL) and pattern.fullmatch(name[: -len(_PARTIAL)]) is not None
+        partial = name.endswith(PARTIAL_SUFFIX) and pattern.fullmatch(name[: -len(PARTIAL_SUFFIX)]) is not None
         complete = pattern.fullmatch(name) is not None
         if not path.is_file() or not (partial or (complete and not partial_only)):
             continue
@@ -157,6 +171,17 @@ def _discard(folder: Path, *, partial_only: bool) -> None:
             path.unlink()
         except OSError:  # pragma: no cover - fichier verrouillé (Windows)
             logger.warning("Copie de la base non effacée : %s", name)
+
+
+def _make_private(folder: Path) -> None:
+    """`mkdir(mode=…)` ne change pas un dossier qui existe déjà : un `backups/`
+    créé avant, ou par un autre programme, est resserré ici (B3)."""
+    if os.name == "nt":
+        return
+    try:
+        os.chmod(folder, 0o700)
+    except OSError:
+        pass
 
 
 def _sync_folder(folder: Path) -> None:

@@ -59,19 +59,23 @@ async def _lifespan(_app: FastAPI):
         logger.warning("Serveur Meta-Capp prêt (v%s), sans base de données.", APP_VERSION)
         yield
         return
+    # Chaque étape qui suit lit des données que l'utilisateur a pu restaurer
+    # depuis n'importe où (B3) : une étape qui échoue est journalisée, et le
+    # serveur démarre quand même. Sinon l'application ne s'ouvrait plus du tout,
+    # et ni « Tout effacer » ni une autre restauration n'étaient possibles.
     # Restaure la langue choisie : elle pilote l'i18n backend ET les prompts LLM.
-    preferences.apply_stored_lang()
+    _startup_step("langue", preferences.apply_stored_lang)
     # Une visite guidée ne survit pas à un redémarrage : un document de
     # démonstration encore prêté est le résidu d'une fenêtre fermée en plein
     # milieu, et il n'a rien à faire dans la bibliothèque de quelqu'un.
     from services.onboarding import reconcile_demo_document
 
-    reconcile_demo_document()
+    _startup_step("document de démonstration", reconcile_demo_document)
     # Module langues : programmes et registres réinjectés s'ils ont changé
     # (D23), épisodes interrompus en pleine génération remis en file (G20).
     from services.lang_runs import on_startup as lang_on_startup
 
-    lang_on_startup()
+    _startup_step("module langues", lang_on_startup)
     # Quel modèle fait tourner Clikoda (préférence + ce qu'Ollama a en magasin +
     # la RAM de la machine), journalisé, puis son débit RÉEL sur cette machine —
     # c'est lui qui dimensionne les budgets temps de toutes les générations
@@ -86,7 +90,7 @@ async def _lifespan(_app: FastAPI):
     # (tests/conftest.py).
     from services.session import close_abandoned_sessions, finalize_pending_sessions
 
-    close_abandoned_sessions()
+    _startup_step("séances abandonnées", close_abandoned_sessions)
     # Relecture hebdomadaire des flashcards (services/flashcard_check), en
     # travail de fond après les bilans. Importée ICI pour que les tests
     # puissent la remplacer (tests/conftest.py).
@@ -114,6 +118,13 @@ async def _lifespan(_app: FastAPI):
     threading.Thread(target=backfill_content_hashes, daemon=True, name="content-hash-backfill").start()
     logger.info("Serveur Meta-Capp prêt (v%s).", APP_VERSION)
     yield
+
+
+def _startup_step(name: str, step) -> None:
+    try:
+        step()
+    except Exception:
+        logger.exception("Étape de démarrage en échec (%s) : le serveur démarre quand même", name)
 
 
 class _SpaStaticFiles(StaticFiles):

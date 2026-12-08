@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **A restored backup can no longer act on your computer.** Restoring a backup
+  made by someone else could make Meta-Capp delete one of your files at the
+  next start, contact a network share named in it (on Windows, with your
+  account's credentials), keep hidden mechanisms that survived *Erase
+  everything*, or leave an app that no longer started. A backup now brings
+  only data: Meta-Capp checks it in a private temporary folder and keeps only
+  the data of its own tables. It refuses a backup that points to something
+  other than a document, or to a path that makes no sense on any computer.
+  Documents the backup lists on a network share are kept, but Meta-Capp no
+  longer opens them on its own: open them again with *File ▸ Open a
+  document…*. If putting the restored data in service fails, your previous
+  data comes back by itself.
+- **Erase everything really starts over.** It now replaces the database with
+  a new, empty one instead of emptying it table by table: nothing an earlier
+  restore planted can stop it or survive it.
+- **The guided tour only ever deletes its own demo document**, never a file
+  named in the database.
+- **Your data folder is readable by your user account only**, logs and
+  rendered pages included. On Linux, other accounts of the same computer could
+  read page images and logs.
+
+### Fixed
+
+- **A database that cannot be updated no longer stops the app from
+  starting.** The app opens on the *cannot open your data* screen instead of
+  never showing up, and a failing startup step no longer blocks the others.
+- **Restoring a large backup no longer freezes the app** while it works, and
+  the reason for a refusal is now shown.
+- **A restored backup no longer gives leftovers to new documents.** Chapters
+  or highlights of a document that no longer existed could attach to the next
+  document you imported; they are now dropped (flashcards are kept, detached
+  from the missing document), and identifiers are never given twice.
+
 ## [0.2.8] — 2026-12-06
 
 ### Security

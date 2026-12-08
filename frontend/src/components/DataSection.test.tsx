@@ -40,6 +40,38 @@ describe("DataSection — restauration", () => {
     );
   });
 
+  it("dit qu'une sauvegarde désigne des fichiers que l'appli n'ouvrirait pas", async () => {
+    vi.spyOn(api, "importDb").mockRejectedValue(new ApiError("refus", 400, "backup_unsafe_path"));
+    const error = vi.spyOn(toast, "error").mockImplementation(() => 0);
+    await restore(new File(["SQLite format 3"], "piegee.db"));
+    await waitFor(() =>
+      expect(error).toHaveBeenCalledWith(
+        "Cette sauvegarde désigne des fichiers que Meta-Capp n'ouvrirait pas : un chemin réseau, ou un fichier hors de ton dossier personnel. Rien n'a été restauré.",
+      ),
+    );
+  });
+
+  it("dit qu'une restauration ratée a laissé les données telles quelles", async () => {
+    vi.spyOn(api, "importDb").mockRejectedValue(new ApiError("refus", 400, "backup_failed"));
+    const error = vi.spyOn(toast, "error").mockImplementation(() => 0);
+    await restore(new File(["SQLite format 3"], "sauvegarde.db"));
+    await waitFor(() =>
+      expect(error).toHaveBeenCalledWith("La restauration n'a pas abouti : tes données n'ont pas changé."),
+    );
+  });
+
+  it("dit combien de documents d'un partage réseau sont à rouvrir", async () => {
+    vi.spyOn(api, "importDb").mockResolvedValue({ restored: true, unverified_documents: 2 });
+    vi.spyOn(toast, "success").mockImplementation(() => 0);
+    const info = vi.spyOn(toast, "info").mockImplementation(() => 0);
+    await restore(new File(["SQLite format 3"], "sauvegarde.db"));
+    await waitFor(() =>
+      expect(info).toHaveBeenCalledWith(
+        "2 document(s) de cette sauvegarde sont sur un partage réseau : Meta-Capp ne les ouvre plus de lui-même. Rouvre-les par Fichier ▸ Ouvrir un document… pour les retrouver.",
+      ),
+    );
+  });
+
   it("garde le message d'un fichier invalide pour les autres refus", async () => {
     vi.spyOn(api, "importDb").mockRejectedValue(new ApiError("Sauvegarde corrompue", 400));
     const error = vi.spyOn(toast, "error").mockImplementation(() => 0);

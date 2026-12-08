@@ -1,6 +1,6 @@
 # Privacy policy — Meta-Capp (local edition)
 
-*Last updated: 5 December 2026.* — [Version française plus bas](#politique-de-confidentialité--meta-capp-édition-locale)
+*Last updated: 7 December 2026.* — [Version française plus bas](#politique-de-confidentialité--meta-capp-édition-locale)
 
 ## The principle: your data never leaves your computer
 
@@ -13,6 +13,8 @@ learning profile, flashcards, language sessions and statistics are stored
 | macOS | `~/Library/Application Support/Meta-Capp/` |
 | Windows | `%APPDATA%\Meta-Capp\` |
 | Linux | `~/.local/share/Meta-Capp/` |
+
+This folder is readable by your user account only.
 
 The assistant, Clikoda, is an AI: a language model that runs **locally**
 through Ollama. Your content is sent to no server, neither ours nor anyone
@@ -77,7 +79,7 @@ https://github.com/cyyyp100/meta-capp/issues.
 
 # Politique de confidentialité — Meta-Capp (édition locale)
 
-*Dernière mise à jour : 5 décembre 2026.*
+*Dernière mise à jour : 7 décembre 2026.*
 
 ## Le principe : vos données ne quittent pas votre machine
 
@@ -91,6 +93,8 @@ l'application :
 | macOS | `~/Library/Application Support/Meta-Capp/` |
 | Windows | `%APPDATA%\Meta-Capp\` |
 | Linux | `~/.local/share/Meta-Capp/` |
+
+Ce dossier n'est lisible que par votre compte utilisateur.
 
 L'assistante Clikoda est une IA : un modèle de langue qui s'exécute
 **localement** via Ollama. Vos contenus ne sont envoyés à aucun serveur, ni à

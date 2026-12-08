@@ -162,6 +162,22 @@ STRINGS: dict[str, dict[str, str]] = {
         "data.import_corrupt": "Sauvegarde corrompue : SQLite y trouve des erreurs.",
         "data.import_no_schema": "Sauvegarde invalide : elle ne contient pas de données Meta-Capp.",
         "data.import_bad_version": "Sauvegarde invalide : sa version de données est illisible.",
+        # Restauration sûre (B3) : sauf `import_not_recovered`, rien n'a changé.
+        "data.import_unusable": "Cette sauvegarde ne peut pas servir à Meta-Capp : rien n'a été restauré.",
+        "data.import_unsafe_path": (
+            "Cette sauvegarde désigne des fichiers que Meta-Capp n'ouvrirait pas : un chemin réseau, "
+            "ou un fichier hors de ton dossier personnel. Rien n'a été restauré."
+        ),
+        "data.import_safety_failed": (
+            "La copie de sécurité de tes données n'a pas pu être faite (disque plein ?) : "
+            "rien n'a été restauré."
+        ),
+        "data.import_failed": "La restauration n'a pas abouti : tes données n'ont pas changé.",
+        "data.import_not_recovered": (
+            "La restauration a échoué, et tes données d'avant n'ont pas pu être remises en place. "
+            "Elles sont dans la copie de sécurité, à côté de la base : la FAQ du README explique "
+            "comment la remettre."
+        ),
         "library.relink_different_file": (
             "Ce fichier ne correspond pas au document importé : son contenu a changé depuis l'import."
         ),
@@ -386,6 +402,20 @@ STRINGS: dict[str, dict[str, str]] = {
         "data.import_corrupt": "Corrupted backup: SQLite finds errors in it.",
         "data.import_no_schema": "Invalid backup: it holds no Meta-Capp data.",
         "data.import_bad_version": "Invalid backup: its data version cannot be read.",
+        "data.import_unusable": "This backup cannot be used by Meta-Capp: nothing was restored.",
+        "data.import_unsafe_path": (
+            "This backup points to files Meta-Capp would not open: a network path, "
+            "or a file outside your home folder. Nothing was restored."
+        ),
+        "data.import_safety_failed": (
+            "The safety copy of your data could not be made (full disk?): nothing was restored."
+        ),
+        "data.import_failed": "The restore did not complete: your data has not changed.",
+        "data.import_not_recovered": (
+            "The restore failed, and your previous data could not be put back. "
+            "It is in the safety copy next to the database: the README FAQ explains "
+            "how to put it back."
+        ),
         "library.relink_different_file": (
             "This file does not match the imported document: its content has changed since the import."
         ),

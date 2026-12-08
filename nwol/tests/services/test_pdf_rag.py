@@ -7,8 +7,11 @@ from config.settings import ASSISTANT_RAG_SEARCH_TOP_K, ASSISTANT_RAG_TOP_K
 from services import pdf_rag, rag_lexicon
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def fresh_db(tmp_path, monkeypatch):
+    """Une base neuve pour CHAQUE test du module : le cache des embeddings
+    (`db.embeddings`) passe par la base, et plusieurs tests ouvraient sinon la
+    vraie base de développement (`data/nwol.db`)."""
     import db
     from db import close_connection
 

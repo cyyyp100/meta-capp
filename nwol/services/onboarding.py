@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -77,6 +78,19 @@ def _working_copy() -> Path:
     suppression symétrique — on efface un fichier qu'on a écrit soi-même.
     """
     return Path(ASSETS_DIR) / "onboarding" / "demo.pdf"
+
+
+def working_copy_path() -> str:
+    """Le chemin qu'`ensure_demo_document` enregistre pour le document emprunté.
+    Une donnée du binaire, jamais une valeur lue en base : c'est à lui qu'on
+    reconnaît le document de démonstration (B3)."""
+    return str(_working_copy().resolve())
+
+
+def _is_working_copy(path: object) -> bool:
+    """Comparaison de textes seulement : `path` vient de la base, et peut
+    désigner un partage réseau qu'il ne faut pas même examiner."""
+    return isinstance(path, str) and os.path.normcase(path) == os.path.normcase(working_copy_path())
 
 
 def ensure_demo_document(lang: str = "fr", title: str = "", subject: str = "",
@@ -139,6 +153,13 @@ def demo_document_id() -> int | None:
 def discard_demo_document() -> None:
     """Rend le document emprunté : ligne, caches et fichier. Idempotente.
 
+    Seule la copie de travail est supprimée : un chemin fixé par le code,
+    jamais celui que la base désigne. Une sauvegarde restaurée peut poser
+    `onboarding_doc_id` sur n'importe quelle ligne, et cette ligne désigner
+    n'importe quel fichier de l'utilisateur, effacé au démarrage suivant (B3,
+    run-3). La ligne n'est donc effacée que si son chemin EST la copie de
+    travail ; sinon, seul le réglage part, et le document reste où il est.
+
     Une seule requête SQL suffit pour les données liées : `PRAGMA foreign_keys=ON`
     est posé par `db.get_connection()` et toutes les tables qui référencent
     `documents` sont en `ON DELETE CASCADE` (chapitres, pages en cache,
@@ -151,24 +172,30 @@ def discard_demo_document() -> None:
         return
 
     doc = get_document(doc_id)
-    path = (doc or {}).get("path") or str(_working_copy())
+    if doc is not None and _is_working_copy(doc.get("path")):
+        conn = get_connection()
+        with conn:
+            conn.execute("DELETE FROM documents WHERE id=?", (doc_id,))
+    elif doc is not None:
+        logger.warning(
+            "Le réglage du document de démonstration désigne le document id=%s, "
+            "qui n'est pas sa copie de travail : réglage retiré, document gardé.",
+            doc_id,
+        )
 
-    conn = get_connection()
-    with conn:
-        conn.execute("DELETE FROM documents WHERE id=?", (doc_id,))
-
+    working = str(_working_copy())
     # Les PNG de pages rendues ne sont pas en base : ils vivent sous
     # `ASSETS_DIR/page_cache/<hash>` et personne ne les collecterait ensuite.
     try:
-        page_renderer.clear_page_cache(path)
-        page_renderer.page_cache_dir(path).rmdir()
+        page_renderer.clear_page_cache(working)
+        page_renderer.page_cache_dir(working).rmdir()
     except OSError:
         pass  # cache absent ou non vide : sans conséquence.
 
     try:
-        Path(path).unlink(missing_ok=True)
+        Path(working).unlink(missing_ok=True)
     except OSError:
-        logger.debug("Fichier de démonstration non supprimé : %s", path, exc_info=True)
+        logger.debug("Fichier de démonstration non supprimé : %s", working, exc_info=True)
 
     delete_setting(_SETTING_KEY)
     logger.info("Document de démonstration rendu id=%s", doc_id)

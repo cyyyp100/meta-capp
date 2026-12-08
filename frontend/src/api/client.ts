@@ -515,7 +515,9 @@ export const api = {
       body: content,
     }).then(async (r) => {
       if (!r.ok) throw await apiError(r);
-      return r.json() as Promise<{ restored: boolean }>;
+      // `unverified_documents` : documents d'un partage réseau, gardés sans que
+      // Meta-Capp y touche (B3), à rouvrir.
+      return r.json() as Promise<{ restored: boolean; unverified_documents?: number }>;
     }),
   // Effacement total (S10/RGPD) : le serveur exige la confirmation exacte.
   purgeData: () => postJSON<{ purged: boolean }>("/api/data/purge", { confirm: "EFFACER" }),

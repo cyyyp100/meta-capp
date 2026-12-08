@@ -619,6 +619,10 @@ before the update:
 What you did after the update stays in the files you moved aside: to get it back, put
 them back and install the latest version.
 
+Restoring a backup (Settings ▸ Data) also keeps the data it replaces, next to `nwol.db`:
+`nwol.db.pre-import-<date>-<time>`. To undo a restore, follow the same steps with that
+file in place of a copy from `backups`.
+
 ---
 
 ## Contributing
