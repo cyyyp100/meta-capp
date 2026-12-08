@@ -10,7 +10,9 @@ de produire une fenêtre au nonce inconnu (403 partout).
 from __future__ import annotations
 
 import json
+import os
 import socket
+import subprocess
 import sys
 import threading
 import types
@@ -241,10 +243,25 @@ def test_free_port_is_claimed_without_any_probe(monkeypatch):
     assert shell._claim_or_reopen() == ("socket", None)
 
 
+def _honest_instance(token: str):
+    """`_fetch_proof` d'une vraie instance : elle connaît son nonce."""
+
+    def fetch(challenge):
+        return 200, shell.security.compute_instance_proof(token, challenge)
+
+    return fetch
+
+
+def _legacy_instance_file(tmp_path, token: str, pid: int = 4242) -> None:
+    """Fichier d'instance d'une version ≤ 0.2.8 : sans marque de preuve."""
+    (tmp_path / "instance.json").write_text(json.dumps({"pid": pid, "port": shell.PORT, "token": token}))
+
+
 def test_running_instance_is_reopened_with_its_own_token(monkeypatch, tmp_path):
     monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
     shell._write_instance(NONCE)
     monkeypatch.setattr(shell, "_claim_port", lambda: None)
+    monkeypatch.setattr(shell, "_fetch_proof", _honest_instance(NONCE))
     monkeypatch.setattr(
         shell, "_api_status",
         lambda path, token: 200 if path == "/api/health" or token == NONCE else 403,
@@ -261,6 +278,8 @@ def test_an_instance_whose_database_is_refused_is_still_reopened(monkeypatch, tm
     monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
     shell._write_instance(NONCE)
     monkeypatch.setattr(shell, "_claim_port", lambda: None)
+    assert shell.security.INSTANCE_PROOF_PATH in OPEN_PATHS  # la preuve passe la garde de la base
+    monkeypatch.setattr(shell, "_fetch_proof", _honest_instance(NONCE))
 
     def api_status(path, token):
         if path == "/api/health":
@@ -275,11 +294,14 @@ def test_an_instance_whose_database_is_refused_is_still_reopened(monkeypatch, tm
 
 def test_an_instance_from_before_the_database_state_route_is_reopened(monkeypatch, tmp_path):
     """Une mise à jour lancée pendant que l'ancienne version (≤ 0.2.7) tient
-    encore le port : `/api/health/database` n'existe pas chez elle (404). Le
-    nonce se vérifie alors sur `/api/preferences`, comme avant."""
+    encore le port : ni la preuve ni `/api/health/database` n'existent chez
+    elle (404). Son fichier n'a pas de marque et désigne un processus vivant de
+    ce compte : le nonce se vérifie alors sur `/api/preferences`, comme avant."""
     monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
-    shell._write_instance(NONCE)
+    _legacy_instance_file(tmp_path, NONCE)
     monkeypatch.setattr(shell, "_claim_port", lambda: None)
+    monkeypatch.setattr(shell, "_fetch_proof", lambda challenge: (404, None))
+    monkeypatch.setattr(shell, "_owned_process_alive", lambda pid: pid == 4242)
 
     def api_status(path, token):
         if path == "/api/health":
@@ -297,8 +319,10 @@ def test_a_404_alone_never_proves_the_token(monkeypatch, tmp_path):
     de la base suivi d'un refus n'est pas une preuve, et le port reste « tenu
     par une instance qu'on ne peut pas rouvrir »."""
     monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
-    shell._write_instance(NONCE)
+    _legacy_instance_file(tmp_path, NONCE)
     monkeypatch.setattr(shell, "_claim_port", lambda: None)
+    monkeypatch.setattr(shell, "_fetch_proof", lambda challenge: (404, None))
+    monkeypatch.setattr(shell, "_owned_process_alive", lambda pid: True)
     monkeypatch.setattr(shell, "_INSTANCE_FILE_GRACE_S", 0.4)
 
     def api_status(path, token):
@@ -316,6 +340,7 @@ def test_an_instance_still_starting_is_waited_for(monkeypatch, tmp_path):
     répond et écrit son fichier — on la rouvre au lieu d'échouer."""
     monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
     monkeypatch.setattr(shell, "_claim_port", lambda: None)
+    monkeypatch.setattr(shell, "_fetch_proof", _honest_instance(NONCE))
     health = iter([None, None])
 
     def api_status(path, token):
@@ -451,3 +476,187 @@ def test_file_open_follows_the_one_rule_of_what_the_app_opens(monkeypatch, tmp_p
     assert shell._open_document(script) is None
     assert shell._open_document(pdf) == 1
     assert imported == [("pdf", pdf)]
+
+
+# ── B4 : l'instance qui tient le port doit prouver son identité ─────────────
+#
+# Le port 8756 est fixe et 127.0.0.1 est partagé par tous les comptes de la
+# machine. Un programme d'un AUTRE compte qui tient le port et répond 200 à
+# tout était adopté comme « l'instance déjà lancée » : sa page s'ouvrait dans
+# la fenêtre native (avec `pick_pdf`) ou dans le navigateur, à l'origine même
+# de l'appli. Désormais l'instance prouve connaître son nonce (HMAC d'un défi)
+# AVANT qu'on le lui envoie.
+
+
+class _Impostor:
+    """Répond 200 partout et note chaque nonce qu'on lui présente."""
+
+    def __init__(self, proof_status: int = 200):
+        self.tokens_seen: list = []
+        self.proof_status = proof_status
+
+    def api_status(self, path, token):
+        self.tokens_seen.append(token)
+        return 200
+
+    def fetch_proof(self, challenge):
+        return self.proof_status, ("f" * 64 if self.proof_status == 200 else None)
+
+
+@pytest.fixture
+def frozen(monkeypatch):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+
+
+def _impostor_holds_the_port(monkeypatch, impostor: _Impostor) -> None:
+    monkeypatch.setattr(shell, "_claim_port", lambda: None)
+    monkeypatch.setattr(shell, "_api_status", impostor.api_status)
+    monkeypatch.setattr(shell, "_fetch_proof", impostor.fetch_proof)
+    monkeypatch.setattr(shell, "_INSTANCE_FILE_GRACE_S", 0.3)
+
+
+def test_an_impostor_without_any_instance_file_is_never_adopted(monkeypatch, tmp_path, frozen):
+    """Version empaquetée, aucune instance de ce compte : le « serveur sans
+    nonce » n'existe pas pour elle, un 200 partout ne suffit plus."""
+    monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
+    impostor = _Impostor()
+    _impostor_holds_the_port(monkeypatch, impostor)
+    with pytest.raises(RuntimeError):
+        shell._claim_or_reopen(timeout=0.5)
+
+
+def test_an_impostor_never_receives_the_token(monkeypatch, tmp_path, frozen):
+    """Fichier d'instance laissé par un arrêt brutal, port repris par un autre
+    compte : la preuve échoue, et le nonce ne part jamais."""
+    monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
+    shell._write_instance(NONCE)
+    impostor = _Impostor()
+    _impostor_holds_the_port(monkeypatch, impostor)
+    with pytest.raises(RuntimeError):
+        shell._claim_or_reopen(timeout=0.5)
+    assert NONCE not in impostor.tokens_seen
+
+
+def test_an_impostor_cannot_downgrade_to_the_legacy_check(monkeypatch, tmp_path, frozen):
+    """Répondre 404 à la preuve ne fait pas passer pour une version ≤ 0.2.8 :
+    le fichier d'instance porte la marque d'une version qui sait prouver."""
+    monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
+    shell._write_instance(NONCE)
+    impostor = _Impostor(proof_status=404)
+    _impostor_holds_the_port(monkeypatch, impostor)
+    monkeypatch.setattr(shell, "_owned_process_alive", lambda pid: True)
+    with pytest.raises(RuntimeError):
+        shell._claim_or_reopen(timeout=0.5)
+    assert NONCE not in impostor.tokens_seen
+
+
+def test_a_legacy_instance_file_needs_a_live_process_of_this_account(monkeypatch, tmp_path, frozen):
+    """Fichier d'une version ≤ 0.2.8 resté après un arrêt brutal : son pid est
+    mort, l'ancienne vérification n'est pas tentée."""
+    monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    _legacy_instance_file(tmp_path, NONCE, pid=child.pid)
+    impostor = _Impostor(proof_status=404)
+    _impostor_holds_the_port(monkeypatch, impostor)
+    with pytest.raises(RuntimeError):
+        shell._claim_or_reopen(timeout=0.5)
+    assert NONCE not in impostor.tokens_seen
+
+
+def test_a_tokenless_dev_server_is_reopened_from_sources_only(monkeypatch, tmp_path):
+    """`python -m server.main` (développement) n'a pas de nonce : depuis les
+    sources on le rouvre comme avant ; une version empaquetée jamais."""
+    monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    monkeypatch.setattr(shell, "_claim_port", lambda: None)
+    monkeypatch.setattr(shell, "_api_status", lambda path, token: 200 if token is None else 403)
+    assert shell._claim_or_reopen(timeout=0.5) == (None, None)
+
+
+def test_the_proof_is_checked_against_this_token(monkeypatch):
+    monkeypatch.setattr(shell, "_fetch_proof", _honest_instance(NONCE))
+    assert shell._instance_proves(NONCE) is True
+    assert shell._instance_proves("m" * 43) is False  # elle connaît un AUTRE nonce
+    monkeypatch.setattr(shell, "_fetch_proof", lambda challenge: (404, None))
+    assert shell._instance_proves(NONCE) is None  # route inconnue : version ≤ 0.2.8
+    monkeypatch.setattr(shell, "_fetch_proof", lambda challenge: (None, None))
+    assert shell._instance_proves(NONCE) is False  # injoignable
+    monkeypatch.setattr(shell, "_fetch_proof", lambda challenge: (200, ["f" * 64]))
+    assert shell._instance_proves(NONCE) is False  # réponse mal formée
+
+
+def test_each_proof_uses_a_fresh_challenge(monkeypatch):
+    """Rejouer une preuve entendue plus tôt ne sert à rien."""
+    challenges: list = []
+
+    def fetch(challenge):
+        challenges.append(challenge)
+        return _honest_instance(NONCE)(challenge)
+
+    monkeypatch.setattr(shell, "_fetch_proof", fetch)
+    shell._instance_proves(NONCE)
+    shell._instance_proves(NONCE)
+    assert len(set(challenges)) == 2 and all(len(c) == 64 for c in challenges)
+
+
+def test_a_process_of_this_account_is_seen_alive_then_dead():
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert shell._owned_process_alive(child.pid) is True
+    finally:
+        child.kill()
+        child.wait()
+    assert shell._owned_process_alive(child.pid) is False
+    assert shell._owned_process_alive(os.getpid()) is False  # jamais soi-même
+    for bogus in (None, True, "4242", -1, 0):
+        assert shell._owned_process_alive(bogus) is False
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="processus de root : POSIX, hors root")
+def test_a_process_of_another_account_is_not_ours():
+    assert shell._owned_process_alive(1) is False  # init / launchd, à root
+
+
+# ── B4 : `--server-only` exige un nonce, empaqueté compris ──────────────────
+
+
+@pytest.fixture
+def server_only(monkeypatch, tmp_path):
+    """`main()` en `--server-only`, serveur simulé : renvoie ce qu'il a fait."""
+    seen: dict = {"written": []}
+
+    class FakeServer:
+        should_exit = False
+
+    def fake_serve(holder, sock):
+        holder["server"] = FakeServer()
+
+    monkeypatch.setattr(sys, "argv", ["Meta-Capp", "--server-only"])
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))
+    monkeypatch.setattr(shell, "_serve", fake_serve)
+    monkeypatch.setattr(shell, "_wait_until_ready", lambda: True)
+    monkeypatch.setattr(shell.security, "_launch_token", None)
+    real_write = shell._write_instance
+    monkeypatch.setattr(shell, "_write_instance", lambda token: seen["written"].append(token) or real_write(token))
+    return seen
+
+
+def test_server_only_sets_a_launch_token(server_only, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(shell, "_claim_port", lambda: "socket-réservé")
+    shell.main()
+    token = shell.security._launch_token
+    assert token and shell._TOKEN_RE.fullmatch(token)
+    assert server_only["written"] == [token]  # une coque relancée le rouvre…
+    assert not (tmp_path / "instance.json").exists()  # …et il l'efface à l'arrêt
+    assert token not in capsys.readouterr().out  # jamais affiché
+
+
+def test_server_only_never_overwrites_a_running_instance_file(server_only, monkeypatch, tmp_path):
+    shell._write_instance(NONCE)  # l'instance qui tient déjà le port
+    monkeypatch.setattr(shell, "_claim_port", lambda: None)
+    with pytest.raises(SystemExit):
+        shell.main()
+    assert shell._instance_token() == NONCE
+    assert shell.security._launch_token is None

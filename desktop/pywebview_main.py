@@ -16,10 +16,12 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import socket
 import sys
@@ -67,8 +69,16 @@ class NativeApi:
         """Ouvre le dialogue fichier natif et renvoie le chemin choisi.
 
         Accepte les PDF ET les fichiers de code/texte (le backend valide
-        réellement le format et refuse les binaires)."""
-        if self.window is None:
+        réellement le format et refuse les binaires).
+
+        Seule une page de l'appli y a droit (B4) : pywebview réinjecte le pont
+        dans TOUTE page qui se charge dans la fenêtre (fichier HTML déposé,
+        lien glissé). Une page étrangère ouvrirait le dialogue sans contexte,
+        autant de fois qu'elle veut, et lirait le chemin choisi — nom du compte
+        et arborescence compris. L'adresse est revérifiée APRÈS le dialogue :
+        le chemin ne part qu'à la page qui l'a demandé."""
+        if self.window is None or not self._showing_app():
+            logger.warning("Sélecteur de fichier refusé : la fenêtre n'affiche pas l'application.")
             return None
         code_glob = (
             "*.py;*.pyw;*.js;*.mjs;*.cjs;*.jsx;*.ts;*.tsx;*.java;*.kt;*.scala;*.c;*.h;"
@@ -87,9 +97,15 @@ class NativeApi:
                 f"{t('desktop.files_all')} (*.*)",
             ),
         )
-        if result:
-            return result[0] if isinstance(result, (list, tuple)) else str(result)
-        return None
+        if not result or not self._showing_app():
+            return None
+        return result[0] if isinstance(result, (list, tuple)) else str(result)
+
+    def _showing_app(self) -> bool:
+        try:
+            return _is_app_url(self.window.get_current_url())
+        except Exception:  # pragma: no cover - dépend de la coque native
+            return False
 
     # ── Ponts menu natif → routes React ─────────────────────────────────────
     #
@@ -99,8 +115,17 @@ class NativeApi:
     # rechargerait tout le bundle à chaque clic de menu.
 
     def navigate(self, route: str) -> None:
-        """Pousse une route côté React. Best-effort : la fenêtre peut être fermée."""
+        """Pousse une route côté React. Best-effort : la fenêtre peut être fermée.
+
+        Si la fenêtre montre autre chose que l'appli, pousser une route dans
+        cette page ne la ramènerait jamais : on recharge l'appli à la place."""
         if self.window is None:
+            return
+        if not self._showing_app():
+            try:
+                self.window.load_url(_app_url(route))
+            except Exception:  # pragma: no cover - dépend de la coque native
+                logger.debug("Retour à l'application impossible : %s", route, exc_info=True)
             return
         safe = json.dumps(str(route or "/"))
         try:
@@ -256,8 +281,50 @@ def _create_window(start_url: str, api: NativeApi):
     `tests/test_desktop_bridge.py` fige la liste."""
     window = webview.create_window("Meta-Capp", start_url, width=1280, height=860)
     window.expose(api.pick_pdf)
+    window.events.loaded += _keep_app_in_window
     api.window = window
     return window
+
+
+def _keep_app_in_window(window) -> None:
+    """Une page étrangère dans la fenêtre est aussitôt remplacée par l'appli (B4).
+
+    pywebview 6.2.1 laisse passer toute navigation (aucun filtre côté Cocoa ni
+    WebView2) : un fichier HTML déposé, un lien glissé ou un lien injecté
+    prenaient la fenêtre, et le menu ne savait plus y revenir. L'événement
+    `loaded` suit chaque chargement ; il tourne sur son propre fil, d'où l'on
+    peut lire l'adresse sans bloquer le fil principal. Le jeton revient du
+    stockage de la page (`frontend/src/api/security.ts`), pas de l'adresse."""
+    try:
+        url = window.get_current_url()
+    except Exception:  # pragma: no cover - dépend de la coque native
+        return
+    if _is_app_url(url):
+        return
+    logger.warning("Page étrangère dans la fenêtre (%.80r) : retour à l'application.", url)
+    try:
+        window.load_url(_app_url("/"))
+    except Exception:  # pragma: no cover - dépend de la coque native
+        logger.debug("Retour à l'application impossible", exc_info=True)
+
+
+_APP_ORIGIN = f"http://{HOST}:{PORT}"
+
+
+def _app_url(route: str) -> str:
+    route = str(route or "/")
+    return _APP_ORIGIN + (route if route.startswith("/") else f"/{route}")
+
+
+def _is_app_url(url: object) -> bool:
+    """Vrai pour une adresse de l'appli : `http://127.0.0.1:8756/…`, rien d'autre."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme == "http" and parts.netloc == f"{HOST}:{PORT}"
 
 
 _WEB_SCHEMES = ("https", "http")
@@ -448,11 +515,16 @@ def _build_frontend_if_needed() -> None:
 # (fichier 0600 : un processus local de l'utilisateur lit de toute façon la base
 # directement ; le nonce protège des PAGES WEB, qui n'atteignent pas ce
 # fichier, et des AUTRES comptes de la machine, avec qui 127.0.0.1 est
-# partagé), et un second lancement rouvre simplement l'instance existante.
+# partagé), et un second lancement rouvre simplement l'instance existante —
+# après qu'elle a prouvé connaître ce nonce (`_instance_proves`, B4) : un
+# programme d'un autre compte qui tiendrait le port n'est jamais adopté.
 
 # Forme d'un nonce (`security.new_launch_token`) : un fichier abîmé ne doit
 # pas finir dans l'adresse d'ouverture.
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{16,128}")
+# Marque d'un fichier d'instance écrit par une version qui sait prouver son
+# identité (B4, 0.2.9). Sans elle : version ≤ 0.2.8, rouverte à l'ancienne.
+_PROOF_MARK = "proof"
 # Après la première réponse d'une instance, le temps qu'elle écrive son fichier
 # (elle le fait aussitôt, cf. `main`).
 _INSTANCE_FILE_GRACE_S = 3.0
@@ -462,11 +534,16 @@ def _instance_file() -> Path:
     return Path(DB_PATH).parent / "instance.json"
 
 
-def _instance_token() -> str | None:
+def _instance_info() -> dict:
     try:
-        token = json.loads(_instance_file().read_text(encoding="utf-8")).get("token")
-    except (OSError, ValueError, AttributeError):
-        return None
+        info = json.loads(_instance_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return info if isinstance(info, dict) else {}
+
+
+def _instance_token() -> str | None:
+    token = _instance_info().get("token")
     return token if isinstance(token, str) and _TOKEN_RE.fullmatch(token) else None
 
 
@@ -477,7 +554,7 @@ def _write_instance(token: str) -> None:
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump({"pid": os.getpid(), "port": PORT, "token": token}, handle)
+            json.dump({"pid": os.getpid(), "port": PORT, "token": token, _PROOF_MARK: 1}, handle)
         os.replace(tmp, path)
     except OSError:
         logger.debug("Fichier d'instance non écrit", exc_info=True)
@@ -507,6 +584,102 @@ def _api_status(path: str, token: str | None) -> int | None:
         return exc.code
     except Exception:
         return None
+
+
+def _fetch_proof(challenge: str) -> tuple[int | None, object]:
+    """(statut, preuve) de `/api/health/instance` — sans jamais envoyer le nonce."""
+    query = urllib.parse.urlencode({"challenge": challenge})
+    request = urllib.request.Request(f"http://{HOST}:{PORT}{security.INSTANCE_PROOF_PATH}?{query}")
+    try:
+        with _LOCAL.open(request, timeout=2) as response:
+            data = json.loads(response.read(4096))
+            return response.status, data.get("proof") if isinstance(data, dict) else None
+    except urllib.error.HTTPError as exc:
+        return exc.code, None
+    except Exception:
+        return None, None
+
+
+def _instance_proves(token: str) -> bool | None:
+    """L'instance qui tient le port prouve-t-elle connaître CE nonce ? (B4)
+
+    Elle renvoie `HMAC(nonce, défi)` pour un défi tiré ici : un programme d'un
+    autre compte qui tiendrait le port ne le peut pas, et ne reçoit jamais le
+    nonce. None : la route n'existe pas (404), instance d'avant la 0.2.9."""
+    challenge = secrets.token_hex(32)
+    status, proof = _fetch_proof(challenge)
+    if status == 404:
+        return None
+    expected = security.compute_instance_proof(token, challenge)
+    return status == 200 and isinstance(proof, str) and expected is not None and hmac.compare_digest(proof, expected)
+
+
+def _owned_process_alive(pid: object) -> bool:
+    """Le processus `pid` vit-il, et appartient-il à l'utilisateur ?
+
+    Ne sert qu'à rouvrir une instance d'avant la 0.2.9, qui ne sait pas
+    prouver son identité : son fichier d'instance doit désigner un processus
+    vivant de ce compte. Jamais `os.kill` sous Windows : il y TERMINE le
+    processus, quel que soit le signal."""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+        return False
+    if os.name == "nt":
+        return _windows_process_alive(pid)
+    try:
+        os.kill(pid, 0)
+    except OSError:  # ProcessLookupError (mort) ou PermissionError (autre compte)
+        return False
+    return True
+
+
+def _windows_process_alive(pid: int) -> bool:  # pragma: no cover - Windows seulement
+    """`OpenProcess` échoue sur le processus d'un autre compte (ACL par défaut)."""
+    import ctypes
+    from ctypes import wintypes
+
+    process_query_limited_information = 0x1000
+    still_active = 259
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+    if not handle:
+        return False
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == still_active
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _reopenable(info: dict) -> str | None | bool:
+    """Le nonce avec lequel rouvrir l'instance qui tient le port ; False sinon.
+
+    1. Fichier d'instance présent : l'instance doit PROUVER qu'elle connaît
+       son nonce avant qu'on le lui envoie. Une instance ≤ 0.2.8 (fichier sans
+       marque, route de preuve inconnue) est rouverte comme avant, si son pid
+       est un processus vivant de ce compte : une mise à jour lancée pendant
+       que l'ancienne tourne la rouvre toujours.
+    2. Sans nonce (None) : serveur de développement (`python -m server.main`),
+       jamais dans une version empaquetée — elle ne parle qu'à des instances
+       munies d'un nonce."""
+    token = _instance_token()
+    if token:
+        verdict = _instance_proves(token)
+        if verdict:
+            return token
+        if (
+            verdict is None
+            and not info.get(_PROOF_MARK)
+            and _owned_process_alive(info.get("pid"))
+            and _token_accepted(token)
+        ):
+            return token
+    if not getattr(sys, "frozen", False) and _token_accepted(None):
+        return None
+    return False
 
 
 def _token_accepted(token: str | None) -> bool:
@@ -545,10 +718,9 @@ def _claim_or_reopen(timeout: float = 15.0) -> tuple[socket.socket | None, str |
             if not answered:
                 answered = True
                 deadline = min(deadline, time.monotonic() + _INSTANCE_FILE_GRACE_S)
-            token = _instance_token()
-            for candidate in ((token, None) if token else (None,)):
-                if _token_accepted(candidate):
-                    return None, candidate
+            reopen = _reopenable(_instance_info())
+            if reopen is not False:
+                return None, reopen
         if time.monotonic() >= deadline:
             break
         time.sleep(0.3)
@@ -632,9 +804,20 @@ def _allow_downloads() -> None:
     webview.settings["ALLOW_DOWNLOADS"] = True
 
 
+def _deny_file_urls() -> None:
+    """Une page `file://` ne lit pas les autres fichiers (B4).
+
+    pywebview 6.2.1 laisse `ALLOW_FILE_URLS` à True, qu'il traduit en
+    `allowFileAccessFromFileURLs` (WebKit) et `--allow-file-access-from-files`
+    (WebView2) : un fichier HTML déposé sur la fenêtre, page sans CSP, pouvait
+    lire d'autres fichiers locaux. L'appli ne charge jamais de `file://`."""
+    webview.settings["ALLOW_FILE_URLS"] = False
+
+
 def _run_native(start_url: str) -> None:
     _guard_external_links()
     _allow_downloads()
+    _deny_file_urls()
     api = NativeApi()
     _create_window(start_url, api)
     # La langue du menu est celle qu'a restaurée le lifespan du serveur : le
@@ -652,8 +835,8 @@ def _run_in_browser(
     """Ouvre l'interface dans le navigateur par défaut, puis garde le serveur
     en vie jusqu'à ce qu'il s'arrête : « Quitter Meta-Capp », plus aucun onglet
     ouvert depuis quelques minutes (`services/lifecycle`, via `stop`), ou
-    Ctrl+C. Les gardes du serveur (Host, Origin, nonce en cookie
-    SameSite=Strict) sont exactement celles de la fenêtre native ; seul manque
+    Ctrl+C. Les gardes du serveur (Host, Origin, nonce en en-tête, compte
+    propriétaire sous Linux) sont exactement celles de la fenêtre native ; seul manque
     le dialogue de fichier natif, remplacé par un envoi de fichier
     (`POST /api/library/upload`, `frontend/src/api/platform.ts`)."""
     import webbrowser
@@ -699,7 +882,7 @@ def main(pdf_path: str | None = None, debug: bool = False) -> None:
     parser.add_argument(
         "--server-only",
         action="store_true",
-        help="Serveur seul, sans fenêtre native (smoke test CI / usage headless)",
+        help="Serveur seul, sans fenêtre (smoke test CI) ; un lancement normal le rouvre",
     )
     parser.add_argument(
         "--browser",
@@ -712,11 +895,7 @@ def main(pdf_path: str | None = None, debug: bool = False) -> None:
     browser_requested = args.browser or os.environ.get("METACAPP_BROWSER") == "1"
 
     if args.server_only:
-        # Mode smoke test : uvicorn au premier plan, pas de webview (pas d'écran
-        # en CI). La CI vérifie ensuite /api/health puis tue le process.
-        import uvicorn
-
-        uvicorn.run(create_app(), host=HOST, port=PORT, log_level="info")
+        _serve_headless()
         return
 
     _build_frontend_if_needed()
@@ -738,7 +917,8 @@ def main(pdf_path: str | None = None, debug: bool = False) -> None:
         doc_id = _import_into_running_instance(pdf_path, launch_token) if pdf_path else None
     else:
         # S1 : nonce de lancement — généré ici, exigé par l'API/WS, transmis au
-        # frontend via l'URL d'ouverture (il le pose en cookie SameSite=Strict).
+        # frontend via l'URL d'ouverture (il le range dans le stockage de
+        # l'origine, isolé par port, et le joint à chaque requête : B4).
         launch_token = security.new_launch_token()
         security.set_launch_token(launch_token)
         # L'URL d'ouverture le porte en clair et pywebview la journalise en --debug :
@@ -775,6 +955,43 @@ def main(pdf_path: str | None = None, debug: bool = False) -> None:
         if server_thread is not None:
             _clear_instance(launch_token)
             _stop_server(holder)
+
+
+def _serve_headless() -> None:
+    """`--server-only` : le serveur seul, sans fenêtre (smoke test de la CI).
+
+    Le binaire empaqueté le propose aussi : il sert la VRAIE base de
+    l'utilisateur. Il était lancé sans nonce, donc toute l'API s'ouvrait à
+    n'importe quel client local sans `Origin` — un autre compte de la machine
+    compris (B4). Il passe désormais par le même chemin qu'un lancement normal :
+    port réservé (sans écraser le fichier d'une instance qui tourne), nonce
+    exigé, fichier d'instance écrit, puis effacé à l'arrêt. Le nonce n'est
+    jamais affiché : un lancement normal rouvre ce serveur."""
+    listener = _claim_port()
+    if listener is None:
+        message = f"Le port {PORT} est déjà tenu (Meta-Capp tourne déjà ?)."
+        logger.error("%s", message)
+        print(message, file=sys.stderr, flush=True)
+        sys.exit(1)
+    launch_token = security.new_launch_token()
+    security.set_launch_token(launch_token)
+    register_secret(launch_token)
+    holder: dict = {}
+    server_thread = threading.Thread(target=_serve, args=(holder, listener), daemon=True)
+    server_thread.start()
+    try:
+        if not _wait_until_ready():
+            logger.error("Le serveur local n'a pas démarré à temps.")
+            sys.exit(1)
+        _write_instance(launch_token)
+        print(t("desktop.server_only", url=_APP_ORIGIN), flush=True)
+        while server_thread.is_alive():
+            server_thread.join(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        _clear_instance(launch_token)
+        _stop_server(holder)
 
 
 def _stop_server(holder: dict) -> None:

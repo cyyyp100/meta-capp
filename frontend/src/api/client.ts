@@ -18,7 +18,7 @@ import type {
   UpcomingEpisode,
   WritingView,
 } from "./feuilleton";
-import { extraTokenParam } from "./security";
+import { extraTokenParam, tokenHeaders, withLaunchToken } from "./security";
 import type { PickedDocument } from "./platform";
 import type {
   AnnotationColor,
@@ -70,8 +70,16 @@ export class ApiError extends Error {
   }
 }
 
+/** `fetch` de l'API, muni du nonce de lancement (en-tête : B4, plus de cookie).
+ *  Tout appel à `/api` passe par ici. */
+function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  for (const [name, value] of Object.entries(tokenHeaders())) headers.set(name, value);
+  return fetch(input, { ...init, headers });
+}
+
 async function getJSON<T>(path: string): Promise<T> {
-  const res = await fetch(path);
+  const res = await apiFetch(path);
   if (!res.ok) {
     throw new Error(`${res.status} ${res.statusText}`);
   }
@@ -79,7 +87,7 @@ async function getJSON<T>(path: string): Promise<T> {
 }
 
 async function postJSON<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(path, {
+  const res = await apiFetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -92,7 +100,7 @@ async function postJSON<T>(path: string, body: unknown): Promise<T> {
 
 /** Requête JSON d'une autre méthode (DELETE) ; même traitement des erreurs que `postJSON`. */
 async function sendJSON<T>(method: "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
+  const res = await apiFetch(path, {
     method,
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -106,7 +114,7 @@ async function sendJSON<T>(method: "POST" | "DELETE", path: string, body?: unkno
 /** Mode navigateur : le CONTENU du fichier, copié côté serveur (services/uploads)
  *  — un navigateur ne donne jamais de chemin. Corps brut, comme `importDb`. */
 async function uploadFile<T>(url: string, file: File): Promise<T> {
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
     body: file,
@@ -138,7 +146,7 @@ export const api = {
   databaseState: () => getJSON<DatabaseState>("/api/health/database"),
   /** Mentions des licences tierces embarquées (texte brut) ; 404 en dev si non générées. */
   aboutNotices: () =>
-    fetch("/api/about/notices").then(async (r) => {
+    apiFetch("/api/about/notices").then(async (r) => {
       if (!r.ok) throw await apiError(r);
       return r.text();
     }),
@@ -163,7 +171,7 @@ export const api = {
   moveFolder: (id: number, parentId: number | null) =>
     postJSON<FolderNode>(`/api/library/folders/${id}/move`, { parent_id: parentId }),
   deleteFolder: (id: number) =>
-    fetch(`/api/library/folders/${id}`, { method: "DELETE" }).then(async (r) => {
+    apiFetch(`/api/library/folders/${id}`, { method: "DELETE" }).then(async (r) => {
       if (!r.ok) throw await apiError(r);
       return r.json() as Promise<{ deleted_folders: number; detached_documents: number }>;
     }),
@@ -186,7 +194,7 @@ export const api = {
     ),
   // Retire le document de la bibliothèque — jamais le fichier de l'utilisateur.
   deleteDocument: (docId: number) =>
-    fetch(`/api/library/doc/${docId}`, { method: "DELETE" }).then(async (r) => {
+    apiFetch(`/api/library/doc/${docId}`, { method: "DELETE" }).then(async (r) => {
       if (!r.ok) throw await apiError(r);
       return r.json() as Promise<{ deleted: boolean; id: number }>;
     }),
@@ -219,7 +227,7 @@ export const api = {
   dismissFlashcardSuggestion: (id: number) =>
     postJSON<{ ok: boolean }>(`/api/flashcards/${id}/suggestion/dismiss`, {}),
   deleteFlashcard: (id: number) =>
-    fetch(`/api/flashcards/${id}`, { method: "DELETE" }).then((r) => {
+    apiFetch(`/api/flashcards/${id}`, { method: "DELETE" }).then((r) => {
       if (!r.ok) throw new Error(`${r.status}`);
       return r.json();
     }),
@@ -342,7 +350,7 @@ export const api = {
     sendJSON<{ removed: number }>("DELETE", `/api/library/doc/${docId}/notes/${noteId}`),
   /** Le carnet en Markdown, en texte (« Copier ») ; le lien de téléchargement est `annotationsExportUrl`. */
   annotationsMarkdown: (docId: number) =>
-    fetch(annotationsExportUrl(docId)).then(async (r) => {
+    apiFetch(annotationsExportUrl(docId)).then(async (r) => {
       if (!r.ok) throw await apiError(r);
       return r.text();
     }),
@@ -501,7 +509,7 @@ export const api = {
     postJSON<BrainstormDiscussion>(`/api/brainstorming/${id}/folder`, { folder_id: folderId }),
   discussionMessages: (id: number) => getJSON<BrainstormDetail>(`/api/brainstorming/${id}/messages`),
   deleteDiscussion: (id: number) =>
-    fetch(`/api/brainstorming/${id}`, { method: "DELETE" }).then((r) => {
+    apiFetch(`/api/brainstorming/${id}`, { method: "DELETE" }).then((r) => {
       if (!r.ok) throw new Error(`${r.status}`);
       return r.json();
     }),
@@ -509,7 +517,7 @@ export const api = {
   // `ApiError` : son `code` distingue une sauvegarde venue d'une version plus
   // récente (`backup_too_new`) d'un fichier qui n'en est pas une.
   importDb: (content: ArrayBuffer) =>
-    fetch("/api/data/import", {
+    apiFetch("/api/data/import", {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
       body: content,
@@ -557,7 +565,7 @@ export const api = {
   borrowDemoDocument: () =>
     postJSON<{ document: DocumentSummary | null }>("/api/onboarding/demo", {}),
   returnDemoDocument: () =>
-    fetch("/api/onboarding/demo", { method: "DELETE" }).then((r) => {
+    apiFetch("/api/onboarding/demo", { method: "DELETE" }).then((r) => {
       if (!r.ok) throw new Error(`${r.status}`);
       return r.json() as Promise<{ ok: boolean }>;
     }),
@@ -1148,10 +1156,10 @@ export function pageImageUrl(docId: number, page: number, zoom = 0.4, rev?: stri
   return `/api/library/doc/${docId}/page/${page}.png?zoom=${zoom}${version}${extraTokenParam()}`;
 }
 
-// Le carnet d'un document en Markdown : un lien `download` (le cookie du nonce
-// de lancement suffit, comme pour l'export de la base). La coque native
-// autorise les téléchargements (`ALLOW_DOWNLOADS`) : le système demande où
-// enregistrer.
+// Le carnet d'un document en Markdown : un lien `download`, qui ne peut pas
+// porter d'en-tête — le nonce va dans l'adresse (B4), comme pour l'export de la
+// base. La coque native autorise les téléchargements (`ALLOW_DOWNLOADS`) : le
+// système demande où enregistrer.
 export function annotationsExportUrl(docId: number): string {
-  return `/api/library/doc/${docId}/annotations.md`;
+  return withLaunchToken(`/api/library/doc/${docId}/annotations.md`);
 }

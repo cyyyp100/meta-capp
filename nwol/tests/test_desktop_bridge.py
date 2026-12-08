@@ -54,6 +54,9 @@ def shell_window(monkeypatch):
     returned: list[str] = []
     monkeypatch.setattr(window, "evaluate_js", lambda script, *_a, **_k: returned.append(script))
     monkeypatch.setattr(webview.util, "Thread", _SyncThread)
+    # L'adresse affichée : la vraie attend l'événement `loaded` d'un moteur.
+    window.current_url = "http://127.0.0.1:8756/reader/3"
+    monkeypatch.setattr(window, "get_current_url", lambda: window.current_url)
     try:
         yield window, executed, returned
     finally:
@@ -130,3 +133,95 @@ def test_the_native_window_lets_download_links_save(monkeypatch):
     shell._run_native("http://127.0.0.1:8756/")
 
     assert seen == {"downloads": True}
+
+
+# ── B4 : la fenêtre n'appartient qu'à l'appli ───────────────────────────────
+#
+# pywebview 6.2.1 laisse passer toute navigation et réinjecte le pont dans
+# chaque page chargée. Un fichier HTML déposé sur la fenêtre, un lien glissé ou
+# un lien injecté y amenaient une page étrangère, qui trouvait `pick_pdf`.
+
+FOREIGN_PAGES = [
+    "file:///Users/eleve/Telechargements/cours.html",  # fichier déposé
+    "http://127.0.0.1:9999/",                          # autre programme local
+    "http://localhost:8756/",                          # même port, autre hôte : jamais chargé par la coque
+    "https://example.test/piege",
+    "about:blank",
+    None,                                              # moteur sans adresse
+]
+
+
+@pytest.mark.parametrize("url", FOREIGN_PAGES)
+def test_pick_pdf_refuses_a_foreign_page(shell_window, monkeypatch, url):
+    window, _executed, returned = shell_window
+    window.current_url = url
+    monkeypatch.setattr(window, "create_file_dialog", lambda *_a, **_k: pytest.fail("dialogue ouvert pour une page étrangère"))
+
+    webview.util.js_bridge_call(window, "pick_pdf", [], "1")
+
+    assert len(returned) == 1 and "null" in returned[0]
+
+
+def test_pick_pdf_keeps_the_path_if_the_page_changed_during_the_dialog(shell_window, monkeypatch):
+    """Le chemin choisi ne part qu'à la page qui l'a demandé."""
+    window, _executed, returned = shell_window
+
+    def dialog(*_a, **_k):
+        window.current_url = "file:///tmp/piege.html"  # dépôt pendant le dialogue
+        return ["/Users/eleve/cours.pdf"]
+
+    monkeypatch.setattr(window, "create_file_dialog", dialog)
+
+    webview.util.js_bridge_call(window, "pick_pdf", [], "1")
+
+    assert len(returned) == 1 and "/Users/eleve/cours.pdf" not in returned[0]
+
+
+def test_every_page_load_is_checked(shell_window):
+    window, _executed, _returned = shell_window
+    assert shell._keep_app_in_window in window.events.loaded._items
+
+
+@pytest.mark.parametrize("url", FOREIGN_PAGES)
+def test_a_foreign_page_is_replaced_by_the_app(url):
+    loaded: list = []
+    window = types.SimpleNamespace(get_current_url=lambda: url, load_url=loaded.append)
+
+    shell._keep_app_in_window(window)
+
+    assert loaded == ["http://127.0.0.1:8756/"]  # sans nonce : la page le relit dans son stockage
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8756/", "http://127.0.0.1:8756/reader/3?lt=abc"])
+def test_the_app_itself_is_left_alone(url):
+    window = types.SimpleNamespace(get_current_url=lambda: url, load_url=lambda u: pytest.fail("rechargement inutile"))
+    shell._keep_app_in_window(window)
+
+
+def test_the_menu_brings_the_app_back_from_a_foreign_page():
+    """Pousser une route dans une page étrangère ne la ramenait jamais."""
+    api = shell.NativeApi()
+    loaded: list = []
+    api.window = types.SimpleNamespace(
+        get_current_url=lambda: "file:///tmp/piege.html",
+        load_url=loaded.append,
+        evaluate_js=lambda *_a: pytest.fail("route poussée dans une page étrangère"),
+    )
+
+    api.navigate("/settings")
+
+    assert loaded == ["http://127.0.0.1:8756/settings"]
+
+
+def test_the_native_window_denies_file_url_access(monkeypatch):
+    """pywebview laisse `ALLOW_FILE_URLS` à True : une page `file://` déposée
+    sur la fenêtre pouvait lire d'autres fichiers locaux."""
+    seen: dict = {}
+    monkeypatch.setitem(webview.settings, "ALLOW_FILE_URLS", True)
+    monkeypatch.setattr(shell, "_create_window", lambda url, api: None)
+    monkeypatch.setattr(shell, "_build_menu", lambda api: None)
+    monkeypatch.setattr(webview, "start", lambda **_kw: seen.setdefault("file_urls", webview.settings["ALLOW_FILE_URLS"]))
+
+    shell._run_native("http://127.0.0.1:8756/")
+
+    assert seen == {"file_urls": False}

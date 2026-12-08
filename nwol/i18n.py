@@ -25,6 +25,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "desktop.files_readable": "Documents lisibles",
         "desktop.files_code": "Fichiers de code",
         "desktop.files_all": "Tous les fichiers",
+        "desktop.server_only": "Serveur Meta-Capp prêt sur {url}, sans fenêtre. Pour l'ouvrir, lancez Meta-Capp normalement : il rouvre ce serveur. Ctrl+C pour l'arrêter.",
         "desktop.browser_quit": "Pour quitter : « Quitter Meta-Capp » dans le menu du profil, ou fermez l'onglet (arrêt automatique {minutes} min plus tard), ou Ctrl+C ici.",
         "menu.view": "Affichage",
         "menu.zoom_in": "Agrandir",
@@ -251,6 +252,7 @@ STRINGS: dict[str, dict[str, str]] = {
         # {model} et {ram} : le modèle actif et la RAM que la table lui prête
         # (config/settings.LLM_MODELS) — ce n'est plus « ~16 Go » pour tous.
         "llm.error.memory": "Clikoda ne tient pas dans la mémoire de cet ordinateur : le modèle demande {required} et il n'en reste que {available}. Ferme les applications gourmandes puis réessaie. Avec {model}, Clikoda a besoin d'environ {ram} Go de RAM au total ; un modèle plus léger (Réglages ▸ Clikoda) en demande moins, et le reste de Meta-Capp fonctionne sans elle.",
+        "llm.error.foreign_account": "Le port d'Ollama (11434) appartient à un autre compte de cet ordinateur : Meta-Capp ne lui envoie rien. Lance Ollama dans ta propre session, ou demande à l'autre compte de fermer le sien.",
         "llm.error.memory_generic": "Clikoda ne tient pas dans la mémoire de cet ordinateur. Ferme les applications gourmandes puis réessaie. Avec {model}, Clikoda a besoin d'environ {ram} Go de RAM au total ; un modèle plus léger (Réglages ▸ Clikoda) en demande moins, et le reste de Meta-Capp fonctionne sans elle.",
         # Replis hors-ligne (llm/ollama_client) : ce que l'élève LIT quand Clikoda
         # est muette. C'était du français en dur au milieu du client HTTP — une
@@ -277,6 +279,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "desktop.files_readable": "Readable documents",
         "desktop.files_code": "Source code files",
         "desktop.files_all": "All files",
+        "desktop.server_only": "Meta-Capp server ready on {url}, without a window. To open it, start Meta-Capp normally: it reopens this server. Ctrl+C to stop it.",
         "desktop.browser_quit": "To quit: \"Quit Meta-Capp\" in the profile menu, or close the tab (automatic stop {minutes} min later), or Ctrl+C here.",
         "menu.view": "View",
         "menu.zoom_in": "Zoom in",
@@ -481,6 +484,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "lang.feuilleton.note.sandhi.bu": "不 is pronounced bú before a fourth tone.",
         "lang.feuilleton.note.component": "Radical {char} ({meaning}) in {word}: you will find it in {examples}.",
         "llm.error.memory": "Clikoda does not fit in this computer's memory: the model needs {required} and only {available} is free. Close memory-hungry applications and try again. With {model}, Clikoda needs about {ram} GB of RAM in total; a lighter model (Settings ▸ Clikoda) needs less, and the rest of Meta-Capp works without it.",
+        "llm.error.foreign_account": "Ollama's port (11434) belongs to another account on this computer: Meta-Capp sends it nothing. Start Ollama in your own session, or ask the other account to close theirs.",
         "llm.error.memory_generic": "Clikoda does not fit in this computer's memory. Close memory-hungry applications and try again. With {model}, Clikoda needs about {ram} GB of RAM in total; a lighter model (Settings ▸ Clikoda) needs less, and the rest of Meta-Capp works without it.",
         "llm.fallback.chapter": "Chapter",
         "llm.fallback.hook": "Step into {target} looking for the link between the main idea and a concrete example.",

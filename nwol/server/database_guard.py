@@ -18,8 +18,9 @@ from db import DatabaseUnavailable
 from i18n import t
 
 # Ce que l'écran de refus interroge : la sonde de démarrage de la coque
-# (`/api/health`, sans nonce) et l'état de la base (avec nonce).
-OPEN_PATHS = frozenset({"/api/health", "/api/health/database"})
+# (`/api/health`, sans nonce), l'état de la base (avec nonce), et la preuve
+# d'identité qu'un second lancement demande avant de rouvrir l'instance (B4).
+OPEN_PATHS = frozenset({"/api/health", "/api/health/database", "/api/health/instance"})
 
 # Code de fermeture d'un WebSocket refusé, sur le modèle du 4403 de LocalOnlyGuard.
 WS_REFUSED = 4503

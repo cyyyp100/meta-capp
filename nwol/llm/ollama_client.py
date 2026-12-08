@@ -33,6 +33,7 @@ from config.settings import (
 from config.subjects import detect_language
 from i18n import current_lang, t
 from llm import throughput
+from utils import loopback_owner
 from llm.prompts import (
     build_system_prompt,
     build_assistant_answer_prompt,
@@ -579,12 +580,55 @@ _worker_thread = threading.Thread(target=_queue_worker, daemon=True, name="llm-q
 _worker_thread.start()
 
 
+class ForeignListener(ConnectionError):
+    """Le port d'Ollama est tenu par un AUTRE compte de la machine (B4, Linux).
+
+    127.0.0.1 est partagé par tous les comptes : un programme d'un autre compte
+    qui tient 11434 recevrait les pages, les images et les réponses de l'élève,
+    et répondrait à la place du modèle. Rien n'est envoyé : la connexion est
+    fermée juste après son ouverture, avant la moindre requête."""
+
+
+_warned_foreign = False
+
+
+class _OwnedHTTPConnection(http.client.HTTPConnection):
+    """Connexion à Ollama qui vérifie, sitôt ouverte, à quel compte appartient
+    la socket qui l'a acceptée (`utils/loopback_owner`). Ailleurs que sous
+    Linux, ou si le noyau ne permet pas de le savoir, elle s'efface."""
+
+    def connect(self) -> None:
+        super().connect()
+        try:
+            client_end = self.sock.getsockname()[:2]
+            server_end = self.sock.getpeername()[:2]
+        except OSError:
+            return
+        if loopback_owner.server_is_trusted(client_end, server_end) is False:
+            self.sock.close()
+            self.sock = None
+            global _warned_foreign
+            if not _warned_foreign:
+                _warned_foreign = True
+                logger.warning(
+                    "Le port %s d'Ollama appartient à un autre compte de cet ordinateur : rien ne lui est envoyé.",
+                    server_end[1],
+                )
+            raise ForeignListener(t("llm.error.foreign_account"))
+
+
+class _OwnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_OwnedHTTPConnection, req)
+
+
 # Ollama est LOCAL : jamais par un proxy. `urlopen` applique celui du système
 # (réglages réseau macOS/Windows, variables `http_proxy`) même à 127.0.0.1, que
 # les exceptions par défaut n'excluent pas : derrière le proxy d'un réseau
 # d'école, Clikoda passait pour éteinte. (`_call_ollama_http` passe par
-# `http.client`, qui ignore les proxys.)
-_LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# `http.client`, qui ignore les proxys.) Toute connexion vérifie son
+# destinataire (`_OwnedHTTPConnection`), celles de `_call_ollama_http` aussi.
+_LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}), _OwnedHTTPHandler())
 
 
 def is_ollama_available() -> bool:
@@ -2482,7 +2526,7 @@ def _call_ollama_http(prompt: str, model: str, images: list[str] | None = None, 
     capped = deadline is not None and deadline - time.monotonic() < timeout_s
     if capped:
         timeout_s = max(1.0, deadline - time.monotonic())
-    conn = http.client.HTTPConnection(url.hostname or "127.0.0.1", url.port or 80, timeout=timeout_s)
+    conn = _OwnedHTTPConnection(url.hostname or "127.0.0.1", url.port or 80, timeout=timeout_s)
     with _INFLIGHT_LOCK:
         _inflight["conn"] = conn
         _inflight["cancelled"] = False

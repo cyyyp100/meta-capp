@@ -1,0 +1,157 @@
+# utils/loopback_owner.py — Le compte derrière une connexion locale (B4, Linux).
+#
+# 127.0.0.1 est partagé par TOUS les comptes de la machine : un port local n'a
+# pas de propriétaire visible pour qui s'y connecte. Sous Linux, le noyau le
+# publie pourtant : `/proc/net/tcp` (et `tcp6`) liste chaque socket TCP avec
+# ses deux bouts et le uid du compte qui l'a créée. Une socket acceptée par un
+# serveur hérite du uid de la socket d'écoute, donc du compte du serveur.
+#
+# Deux usages, deux politiques :
+#   * notre serveur (8756) ne répond qu'aux connexions de notre compte ou de
+#     root (`client_is_trusted`) : un jeton lu dans la ligne de commande du
+#     navigateur par un autre compte ne lui sert à rien ;
+#   * avant d'envoyer quoi que ce soit à Ollama (11434), l'appli vérifie que
+#     la connexion aboutit chez notre compte, chez root ou chez un compte
+#     système (`server_is_trusted`) : l'installateur officiel crée `ollama`.
+#
+# On ne sait pas toujours répondre : autre système que Linux, table illisible,
+# ou table où notre PROPRE bout ne figure pas (WSL1, bac à sable). La réponse
+# est alors `None` et la vérification s'efface : les autres gardes restent
+# seules juges. Un noyau durci qui ne montre que nos propres sockets donne au
+# contraire la bonne réponse : notre bout y est, celui d'un autre compte non.
+from __future__ import annotations
+
+import functools
+import logging
+import os
+import socket
+import struct
+import sys
+
+logger = logging.getLogger(__name__)
+
+TCP_TABLES = ("/proc/net/tcp", "/proc/net/tcp6")
+LOGIN_DEFS = "/etc/login.defs"
+# Premier uid d'un compte humain quand `/etc/login.defs` ne le dit pas.
+DEFAULT_UID_MIN = 1000
+ROOT_UID = 0
+
+_warned_unknown = False
+
+# Notre bout de la connexion est dans la table, l'autre non : socket cachée,
+# donc d'un autre compte. Un objet à part, jamais un booléen : `False == 0`,
+# et 0 est le uid de root.
+HIDDEN = object()
+
+
+def supported() -> bool:
+    """La table des sockets n'existe que sous Linux."""
+    return sys.platform.startswith("linux")
+
+
+def _endpoint_keys(ip: str, port: int) -> frozenset[str]:
+    """Les écritures possibles de `ip:port` dans `/proc/net/tcp[6]`.
+
+    Le noyau imprime l'adresse comme des entiers de 32 bits dans l'ordre de la
+    machine (`0100007F` pour 127.0.0.1 sur x86) et le port en hexadécimal. Une
+    socket IPv6 à double pile qui parle IPv4 y figure sous `::ffff:a.b.c.d`."""
+    try:
+        packed = socket.inet_aton(ip)
+    except (OSError, TypeError):
+        return frozenset()  # pas une adresse IPv4 (client de test…)
+    if not 0 <= int(port) <= 0xFFFF:
+        return frozenset()
+    v4 = "%08X" % struct.unpack("=I", packed)[0]
+    mapped = "".join("%08X" % word for word in struct.unpack("=4I", b"\0" * 10 + b"\xff\xff" + packed))
+    return frozenset({f"{v4}:{int(port):04X}", f"{mapped}:{int(port):04X}"})
+
+
+def _rows() -> list[tuple[str, str, str]] | None:
+    """(bout local, bout distant, uid) de chaque socket ; None si aucune table n'est lisible."""
+    rows: list[tuple[str, str, str]] = []
+    readable = False
+    for path in TCP_TABLES:
+        try:
+            with open(path, encoding="ascii", errors="replace") as handle:
+                readable = True
+                next(handle, None)  # en-tête
+                for line in handle:
+                    parts = line.split()
+                    if len(parts) > 7:
+                        rows.append((parts[1].upper(), parts[2].upper(), parts[7]))
+        except OSError:
+            continue
+    return rows if readable else None
+
+
+def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | object | None:
+    """uid de la socket à l'AUTRE bout de la connexion `own` ↔ `peer`.
+
+    `None` : on ne peut pas savoir. `HIDDEN` : notre bout est visible mais pas
+    l'autre. Sinon, le uid."""
+    if not supported():
+        return None
+    own_keys, peer_keys = _endpoint_keys(*own), _endpoint_keys(*peer)
+    if not own_keys or not peer_keys:
+        return None
+    rows = _rows()
+    if rows is None:
+        _warn_unknown("aucune table de sockets lisible")
+        return None
+    own_seen = False
+    peer_uid: int | None = None
+    for local, remote, uid in rows:
+        if local in own_keys and remote in peer_keys:
+            own_seen = True
+        elif local in peer_keys and remote in own_keys:
+            try:
+                peer_uid = int(uid)
+            except ValueError:
+                continue
+    if not own_seen:
+        _warn_unknown("notre propre socket n'y figure pas")
+        return None
+    return HIDDEN if peer_uid is None else peer_uid
+
+
+def _warn_unknown(why: str) -> None:
+    global _warned_unknown
+    if not _warned_unknown:
+        _warned_unknown = True
+        logger.warning("Compte propriétaire des connexions locales invérifiable (%s) : vérification effacée.", why)
+
+
+@functools.lru_cache(maxsize=1)
+def uid_min() -> int:
+    """Premier uid d'un compte humain (`UID_MIN` de `/etc/login.defs`)."""
+    try:
+        with open(LOGIN_DEFS, encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == "UID_MIN" and parts[1].isdigit():
+                    return int(parts[1])
+    except OSError:
+        pass
+    return DEFAULT_UID_MIN
+
+
+def client_is_trusted(server_end: tuple[str, int], client_end: tuple[str, int]) -> bool | None:
+    """Notre serveur : la connexion `client_end` → `server_end` vient-elle de
+    notre compte (ou de root) ? None : on ne sait pas."""
+    uid = _peer_uid(server_end, client_end)
+    if uid is None:
+        return None
+    return uid is not HIDDEN and uid in (os.getuid(), ROOT_UID)
+
+
+def server_is_trusted(client_end: tuple[str, int], server_end: tuple[str, int]) -> bool | None:
+    """Un service local (Ollama) : la socket qui a accepté notre connexion
+    appartient-elle à notre compte, à root ou à un compte système ? Un compte
+    système n'est créé que par root (paquet, installateur) : il ne vaut pas
+    moins que root. None : on ne sait pas."""
+    uid = _peer_uid(client_end, server_end)
+    if uid is None:
+        return None
+    if uid is HIDDEN:
+        return False
+    return uid in (os.getuid(), ROOT_UID) or uid < uid_min()

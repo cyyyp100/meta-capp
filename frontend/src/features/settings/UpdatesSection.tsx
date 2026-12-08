@@ -21,6 +21,7 @@ import { SettingsCard } from "./SettingsPrimitives";
 
 import { useT } from "../../i18n";
 import { useSetPreference } from "../shell/usePreferences";
+import { withLaunchToken } from "../../api/security";
 
 export function UpdatesSection({ payload }: { payload: PreferencesPayload }) {
   const t = useT();
@@ -91,7 +92,7 @@ export function UpdatesSection({ payload }: { payload: PreferencesPayload }) {
             {/* « Sauvegarder maintenant » AVANT d'ouvrir la page : c'est le geste
                 que quelqu'un veut faire à cet instant, pas trois écrans plus loin. */}
             <Button asChild variant="secondary">
-              <a href="/api/data/export" download>
+              <a href={withLaunchToken("/api/data/export")} download>
                 <Download className="size-4" aria-hidden />
                 {t("settings.updates.backup_now")}
               </a>

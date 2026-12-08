@@ -26,6 +26,7 @@ import { api, ApiError } from "../api/client";
 import { queryClient } from "../api/queryClient";
 import { useT } from "../i18n";
 import { Card } from "./Card";
+import { withLaunchToken } from "../api/security";
 
 /** Mot de confirmation exigé par le serveur (`routers/data.py`), non traduit. */
 const PURGE_WORD = "EFFACER";
@@ -99,9 +100,9 @@ export function DataSection() {
       <p className="m-0 mb-3 text-[13px] text-muted-foreground">{t("data.subtitle")}</p>
 
       <div className="flex flex-wrap gap-2.5">
-        {/* <a> plutôt que fetch : le cookie de session part avec, le navigateur télécharge. */}
+        {/* <a> plutôt que fetch : le navigateur télécharge ; le nonce va dans l'adresse (B4). */}
         <Button asChild variant="secondary" size="sm">
-          <a href="/api/data/export" download>
+          <a href={withLaunchToken("/api/data/export")} download>
             <Download className="size-4" aria-hidden />
             {t("data.export")}
           </a>
@@ -113,7 +114,7 @@ export function DataSection() {
         </Button>
 
         <Button asChild variant="secondary" size="sm">
-          <a href="/api/data/export-logs" download>
+          <a href={withLaunchToken("/api/data/export-logs")} download>
             <Download className="size-4" aria-hidden />
             {t("data.export_logs")}
           </a>

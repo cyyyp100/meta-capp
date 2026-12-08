@@ -24,6 +24,7 @@ import { SettingsCard } from "./SettingsPrimitives";
 
 import { PRIVACY_URL, PROJECT_PAGE } from "../../config/links";
 import { useT } from "../../i18n";
+import { withLaunchToken } from "../../api/security";
 
 export function HelpSection({ focusAbout = false }: { focusAbout?: boolean }) {
   const t = useT();
@@ -60,7 +61,7 @@ export function HelpSection({ focusAbout = false }: { focusAbout?: boolean }) {
 
       <SettingsCard title={t("settings.help.report")} description={t("settings.help.report_hint")}>
         <Button asChild variant="secondary">
-          <a href="/api/data/export-logs" download>
+          <a href={withLaunchToken("/api/data/export-logs")} download>
             <Download className="size-4" aria-hidden />
             {t("data.export_logs")}
           </a>

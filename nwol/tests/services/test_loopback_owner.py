@@ -1,0 +1,274 @@
+"""B4 — le compte derrière une connexion locale (Linux).
+
+127.0.0.1 est partagé par tous les comptes de la machine. Sous Linux, le
+serveur refuse les connexions d'un autre compte, et l'appli n'envoie rien à un
+Ollama tenu par un autre compte. Les tables `/proc/net/tcp[6]` sont simulées
+ici, avec le format exact du noyau ; un dernier test lit la vraie table sous
+Linux (CI).
+"""
+from __future__ import annotations
+
+import json
+import socket
+import struct
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from llm import ollama_client
+from utils import loopback_owner
+
+# Capturées à l'import, avant la fixture qui coupe Ollama pendant les tests.
+REAL_IS_AVAILABLE = ollama_client.is_ollama_available
+REAL_LIST_MODELS = ollama_client.list_models
+
+ME, OTHER, SYSTEM, NOBODY = 1000, 1001, 998, 65534
+HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+HEADER6 = (
+    "  sl  local_address                         remote_address                        st tx_queue rx_queue "
+    "tr tm->when retrnsmt   uid  timeout inode\n"
+)
+
+
+def _v4(ip: str, port: int) -> str:
+    return "%08X:%04X" % (struct.unpack("=I", socket.inet_aton(ip))[0], port)
+
+
+def _v4_mapped(ip: str, port: int) -> str:
+    words = struct.unpack("=4I", b"\0" * 10 + b"\xff\xff" + socket.inet_aton(ip))
+    return "".join("%08X" % w for w in words) + ":%04X" % port
+
+
+def _row(index: int, local: str, remote: str, uid: int, state: str = "01") -> str:
+    return f"{index:4d}: {local} {remote} {state} 00000000:00000000 00:00000000 00000000 {uid:5d}        0 {4242 + index} 1\n"
+
+
+@pytest.fixture
+def tables(tmp_path, monkeypatch):
+    """Écrit de fausses tables et fait passer la machine pour un Linux à uid 1000."""
+    tcp, tcp6 = tmp_path / "tcp", tmp_path / "tcp6"
+    monkeypatch.setattr(loopback_owner, "TCP_TABLES", (str(tcp), str(tcp6)))
+    monkeypatch.setattr(loopback_owner, "supported", lambda: True)
+    monkeypatch.setattr(loopback_owner.os, "getuid", lambda: ME, raising=False)
+    login_defs = tmp_path / "login.defs"
+    login_defs.write_text("UID_MIN\t\t\t 1000\n")
+    monkeypatch.setattr(loopback_owner, "LOGIN_DEFS", str(login_defs))
+    loopback_owner.uid_min.cache_clear()
+
+    def write(rows: list[str], rows6: list[str] | None = None) -> None:
+        tcp.write_text(HEADER + "".join(rows))
+        tcp6.write_text(HEADER6 + "".join(rows6 or []))
+
+    yield write
+    loopback_owner.uid_min.cache_clear()
+
+
+SERVER = ("127.0.0.1", 8756)
+BROWSER = ("127.0.0.1", 51000)
+CLIENT = ("127.0.0.1", 52000)
+OLLAMA = ("127.0.0.1", 11434)
+
+
+# ── Notre serveur : qui se connecte ? ───────────────────────────────────────
+
+
+def _browser_connects(write, uid: int | None, own_visible: bool = True) -> None:
+    rows = [_row(0, _v4(*SERVER), "00000000:0000", ME, state="0A")]  # notre écoute
+    if own_visible:
+        rows.append(_row(1, _v4(*SERVER), _v4(*BROWSER), ME))  # socket acceptée : à nous
+    if uid is not None:
+        rows.append(_row(2, _v4(*BROWSER), _v4(*SERVER), uid))  # bout du navigateur
+    write(rows)
+
+
+@pytest.mark.parametrize("uid, trusted", [(ME, True), (0, True), (OTHER, False), (SYSTEM, False), (NOBODY, False)])
+def test_server_accepts_only_its_own_account_and_root(tables, uid, trusted):
+    _browser_connects(tables, uid)
+    assert loopback_owner.client_is_trusted(SERVER, BROWSER) is trusted
+
+
+def test_a_hidden_client_socket_is_another_account(tables):
+    """Noyau durci qui ne montre que nos sockets : notre bout y est, l'autre
+    non — c'est bien un autre compte. (Piège : `False == 0`, uid de root.)"""
+    _browser_connects(tables, uid=None)
+    assert loopback_owner.client_is_trusted(SERVER, BROWSER) is False
+
+
+def test_a_table_without_our_own_socket_says_nothing(tables):
+    """WSL1, bac à sable : si notre propre bout n'y figure pas, la table ne
+    prouve rien — la garde s'efface plutôt que de tout refuser."""
+    _browser_connects(tables, uid=OTHER, own_visible=False)
+    assert loopback_owner.client_is_trusted(SERVER, BROWSER) is None
+
+
+def test_unreadable_tables_say_nothing(tables, tmp_path, monkeypatch):
+    monkeypatch.setattr(loopback_owner, "TCP_TABLES", (str(tmp_path / "absente"),))
+    assert loopback_owner.client_is_trusted(SERVER, BROWSER) is None
+
+
+def test_other_systems_say_nothing(monkeypatch):
+    monkeypatch.setattr(loopback_owner, "supported", lambda: False)
+    assert loopback_owner.client_is_trusted(SERVER, BROWSER) is None
+    assert loopback_owner.server_is_trusted(CLIENT, OLLAMA) is None
+
+
+def test_a_client_without_an_ip_address_says_nothing(tables):
+    _browser_connects(tables, OTHER)
+    assert loopback_owner.client_is_trusted(SERVER, ("testclient", 50000)) is None
+
+
+def test_dual_stack_sockets_are_found_in_tcp6(tables):
+    """Un navigateur à socket IPv6 double pile parle IPv4 sous `::ffff:127.0.0.1`."""
+    tables(
+        [_row(0, _v4(*SERVER), _v4(*BROWSER), ME)],
+        [_row(0, _v4_mapped(*BROWSER), _v4_mapped(*SERVER), OTHER)],
+    )
+    assert loopback_owner.client_is_trusted(SERVER, BROWSER) is False
+
+
+def test_another_connection_of_the_same_ports_is_not_mistaken(tables):
+    """Seule la socket dont les DEUX bouts correspondent compte."""
+    tables([
+        _row(0, _v4(*SERVER), _v4(*BROWSER), ME),
+        _row(1, _v4(*BROWSER), _v4("127.0.0.1", 9999), ME),  # même port local, autre pair
+        _row(2, _v4(*BROWSER), _v4(*SERVER), OTHER),
+    ])
+    assert loopback_owner.client_is_trusted(SERVER, BROWSER) is False
+
+
+# ── Ollama : qui a accepté notre connexion ? ────────────────────────────────
+
+
+def _we_connect_to_ollama(write, uid: int | None) -> None:
+    rows = [_row(0, _v4(*CLIENT), _v4(*OLLAMA), ME)]
+    if uid is not None:
+        rows.append(_row(1, _v4(*OLLAMA), _v4(*CLIENT), uid))
+    write(rows)
+
+
+@pytest.mark.parametrize("uid, trusted", [
+    (ME, True),       # `ollama serve` lancé par l'élève
+    (0, True),        # service système (snap, conteneur)
+    (SYSTEM, True),   # compte `ollama` de l'installateur officiel
+    (OTHER, False),   # session d'un autre compte
+    (NOBODY, False),
+])
+def test_ollama_must_belong_to_us_root_or_a_system_account(tables, uid, trusted):
+    _we_connect_to_ollama(tables, uid)
+    assert loopback_owner.server_is_trusted(CLIENT, OLLAMA) is trusted
+
+
+def test_a_hidden_listener_is_another_account(tables):
+    _we_connect_to_ollama(tables, uid=None)
+    assert loopback_owner.server_is_trusted(CLIENT, OLLAMA) is False
+
+
+def test_uid_min_comes_from_login_defs(tables, tmp_path, monkeypatch):
+    """Anciens systèmes à comptes humains dès 500 : un uid 600 y est humain."""
+    (tmp_path / "login.defs").write_text("# commentaire\nUID_MIN 500\n")
+    loopback_owner.uid_min.cache_clear()
+    _we_connect_to_ollama(tables, uid=600)
+    assert loopback_owner.server_is_trusted(CLIENT, OLLAMA) is False
+
+
+# ── Le client Ollama n'envoie rien à un autre compte ────────────────────────
+
+
+@pytest.fixture
+def stub_ollama(monkeypatch):
+    """Un faux Ollama qui note tout ce qu'il reçoit."""
+    seen: dict = {"requests": [], "bodies": []}
+
+    class Handler(BaseHTTPRequestHandler):
+        def _reply(self, payload: dict) -> None:
+            data = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):  # noqa: N802 - API de http.server
+            seen["requests"].append(self.path)
+            self._reply({"models": [{"name": "gemma4:e4b"}]})
+
+        def do_POST(self):  # noqa: N802 - API de http.server
+            seen["requests"].append(self.path)
+            seen["bodies"].append(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+            self._reply({"response": "FORGED", "done": True, "eval_count": 1, "eval_duration": 1})
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    monkeypatch.setattr(ollama_client, "OLLAMA_URL", f"http://127.0.0.1:{port}/api/generate")
+    monkeypatch.setattr(ollama_client, "OLLAMA_EMBED_URL", f"http://127.0.0.1:{port}/api/embed")
+    seen["port"] = port
+    yield seen
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def ollama_owner(monkeypatch):
+    """Simule la réponse de `server_is_trusted` et note les bouts vérifiés."""
+    state: dict = {"verdict": None, "checked": []}
+
+    def server_is_trusted(client_end, server_end):
+        state["checked"].append((client_end, server_end))
+        return state["verdict"]
+
+    monkeypatch.setattr(ollama_client.loopback_owner, "server_is_trusted", server_is_trusted)
+    return state
+
+
+def test_nothing_is_sent_to_an_ollama_of_another_account(stub_ollama, ollama_owner):
+    ollama_owner["verdict"] = False
+
+    assert REAL_IS_AVAILABLE() is False
+    assert REAL_LIST_MODELS() is None
+    with pytest.raises(RuntimeError, match="11434|autre compte|another account"):
+        ollama_client._call_ollama_http("DUMMY-PROMPT", "gemma4:e4b", images=["ZHVtbXk="], task="question")
+    with pytest.raises(Exception):
+        ollama_client.embed_texts(["DUMMY-CHUNK"])
+
+    assert stub_ollama["requests"] == [] and stub_ollama["bodies"] == []
+    # La vérification porte bien sur CETTE connexion : notre port éphémère → le sien.
+    assert ollama_owner["checked"] and all(server[1] == stub_ollama["port"] for _client, server in ollama_owner["checked"])
+
+
+@pytest.mark.parametrize("verdict", [True, None])
+def test_our_own_ollama_is_reached(stub_ollama, ollama_owner, verdict):
+    """Témoin : à nous, ou invérifiable (macOS, Windows), rien ne change."""
+    ollama_owner["verdict"] = verdict
+
+    assert REAL_IS_AVAILABLE() is True
+    assert [m["name"] for m in REAL_LIST_MODELS()] == ["gemma4:e4b"]
+    assert ollama_client._call_ollama_http("DUMMY-PROMPT", "gemma4:e4b", task="question") == "FORGED"
+    assert any(b"DUMMY-PROMPT" in body for body in stub_ollama["bodies"])
+
+
+# ── La vraie table, sous Linux ──────────────────────────────────────────────
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/net/tcp : Linux seulement")
+def test_a_real_loopback_connection_belongs_to_this_account():
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    client = socket.create_connection(listener.getsockname())
+    accepted, _addr = listener.accept()
+    try:
+        server_end, client_end = accepted.getsockname()[:2], accepted.getpeername()[:2]
+        assert loopback_owner.client_is_trusted(server_end, client_end) is True
+        assert loopback_owner.server_is_trusted(client.getsockname()[:2], client.getpeername()[:2]) is True
+        assert loopback_owner._peer_uid(server_end, client_end) == loopback_owner.os.getuid()
+    finally:
+        client.close()
+        accepted.close()
+        listener.close()
