@@ -281,29 +281,45 @@ def _create_window(start_url: str, api: NativeApi):
     `tests/test_desktop_bridge.py` fige la liste."""
     window = webview.create_window("Meta-Capp", start_url, width=1280, height=860)
     window.expose(api.pick_pdf)
-    window.events.loaded += _keep_app_in_window
+    window.events.loaded += _app_keeper(start_url)
     api.window = window
     return window
 
 
-def _keep_app_in_window(window) -> None:
+def _app_keeper(home: str) -> Callable:
+    """Ce que l'événement `loaded` appelle : `_keep_app_in_window` vers `home`.
+
+    `home` est l'adresse d'ouverture, nonce compris : une page étrangère a pu
+    chasser l'appli avant qu'elle range son nonce (stockage privé de la
+    fenêtre), et revenir sur `/` sans lui la laisserait muette (403 partout)."""
+
+    def keep_app(window) -> None:  # le nom `window` : pywebview le passe ainsi
+        _keep_app_in_window(window, home)
+
+    return keep_app
+
+
+def _keep_app_in_window(window, home: str) -> None:
     """Une page étrangère dans la fenêtre est aussitôt remplacée par l'appli (B4).
 
     pywebview 6.2.1 laisse passer toute navigation (aucun filtre côté Cocoa ni
     WebView2) : un fichier HTML déposé, un lien glissé ou un lien injecté
     prenaient la fenêtre, et le menu ne savait plus y revenir. L'événement
     `loaded` suit chaque chargement ; il tourne sur son propre fil, d'où l'on
-    peut lire l'adresse sans bloquer le fil principal. Le jeton revient du
-    stockage de la page (`frontend/src/api/security.ts`), pas de l'adresse."""
+    peut lire l'adresse sans bloquer le fil principal.
+
+    Une page vide (`about:blank`, ou aucune adresse) est laissée : elle n'a
+    rien à montrer, `pick_pdf` lui reste fermé, et un moteur peut en passer une
+    au démarrage — la remplacer, ce serait courir contre l'ouverture de l'appli."""
     try:
         url = window.get_current_url()
     except Exception:  # pragma: no cover - dépend de la coque native
         return
-    if _is_app_url(url):
+    if url in (None, "", "about:blank") or _is_app_url(url):
         return
     logger.warning("Page étrangère dans la fenêtre (%.80r) : retour à l'application.", url)
     try:
-        window.load_url(_app_url("/"))
+        window.load_url(home if _is_app_url(home) else _app_url("/"))
     except Exception:  # pragma: no cover - dépend de la coque native
         logger.debug("Retour à l'application impossible", exc_info=True)
 
@@ -624,7 +640,13 @@ def _owned_process_alive(pid: object) -> bool:
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
         return False
     if os.name == "nt":
-        return _windows_process_alive(pid)
+        try:
+            return _windows_process_alive(pid)
+        except Exception:  # pragma: no cover - Windows seulement
+            # Dans le doute, l'ancienne vérification n'est pas tentée : le
+            # lancement dit « port occupé » plutôt que d'envoyer le nonce.
+            logger.debug("État du processus %s illisible", pid, exc_info=True)
+            return False
     try:
         os.kill(pid, 0)
     except OSError:  # ProcessLookupError (mort) ou PermissionError (autre compte)
@@ -640,8 +662,13 @@ def _windows_process_alive(pid: int) -> bool:  # pragma: no cover - Windows seul
     process_query_limited_information = 0x1000
     still_active = 259
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    # Types déclarés : un HANDLE est de la taille d'un pointeur, pas un `int` C.
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
     if not handle:
         return False

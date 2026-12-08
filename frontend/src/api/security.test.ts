@@ -79,6 +79,16 @@ describe("initLaunchToken", () => {
     expect(document.cookie).not.toContain("nwol_lt");
   });
 
+  it("garde le ?lt= si le serveur ne répond pas : une page web ne peut pas provoquer la panne", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+    window.history.replaceState(null, "", `/?lt=${GOOD}`);
+
+    await initLaunchToken();
+
+    expect(tokenHeaders()).toEqual({ "x-launch-token": GOOD });
+    expect(localStorage.getItem("nwol_lt")).toBe(GOOD);
+  });
+
   it("un nouveau lancement remplace le nonce du précédent", async () => {
     localStorage.setItem("nwol_lt", OLD);
     server(GOOD);

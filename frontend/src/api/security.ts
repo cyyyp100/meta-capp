@@ -9,8 +9,8 @@
 // de l'appli, puis joint à chaque requête : en-tête pour `fetch`, paramètre
 // pour ce qui ne peut pas porter d'en-tête (WebSocket, <img>, téléchargements).
 //
-// Un ?lt= n'est retenu que s'il a la forme d'un nonce ET que le serveur
-// l'accepte : une page web qui ouvre /?lt=n'importe-quoi ne remplace plus le
+// Un ?lt= n'est retenu que s'il a la forme d'un nonce ET que le serveur ne le
+// refuse pas : une page web qui ouvre /?lt=n'importe-quoi ne remplace plus le
 // bon, et les onglets ouverts continuent de marcher.
 
 const STORAGE_KEY = "nwol_lt";
@@ -38,15 +38,20 @@ function store(value: string): void {
   }
 }
 
-/** Le serveur accepte-t-il ce nonce ? `/api/health/database` l'exige sans
- *  toucher la base : il répond même quand la base est refusée (B1). */
-async function serverAccepts(candidate: string): Promise<boolean> {
+/** Le serveur refuse-t-il ce nonce ? `/api/health/database` l'exige sans
+ *  toucher la base : il répond même quand la base est refusée (B1).
+ *
+ *  Seul un refus explicite (403) écarte le nonce de l'adresse. Une panne
+ *  passagère au premier chargement le laisserait sinon sans nonce du tout
+ *  (fenêtre native : stockage privé, vide au lancement), et une page web ne
+ *  peut pas faire tomber le serveur qui vient de lui servir la page. */
+async function serverRefuses(candidate: string): Promise<boolean> {
   try {
     const res = await fetch("/api/health/database", {
       headers: { [TOKEN_HEADER]: candidate },
       cache: "no-store",
     });
-    return res.ok;
+    return res.status === 403;
   } catch {
     return false;
   }
@@ -65,7 +70,7 @@ export async function initLaunchToken(): Promise<void> {
   }
 
   token = readStored();
-  if (fromUrl && fromUrl !== token && TOKEN_RE.test(fromUrl) && (await serverAccepts(fromUrl))) {
+  if (fromUrl && fromUrl !== token && TOKEN_RE.test(fromUrl) && !(await serverRefuses(fromUrl))) {
     token = fromUrl;
     store(fromUrl);
   }

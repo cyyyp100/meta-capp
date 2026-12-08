@@ -177,25 +177,53 @@ def test_pick_pdf_keeps_the_path_if_the_page_changed_during_the_dialog(shell_win
     assert len(returned) == 1 and "/Users/eleve/cours.pdf" not in returned[0]
 
 
-def test_every_page_load_is_checked(shell_window):
-    window, _executed, _returned = shell_window
-    assert shell._keep_app_in_window in window.events.loaded._items
+START = "http://127.0.0.1:8756/reader/3?lt=" + "n" * 43
+LOADED_PAGES = [url for url in FOREIGN_PAGES if url not in ("about:blank", None)]
 
 
-@pytest.mark.parametrize("url", FOREIGN_PAGES)
+def test_every_page_load_is_checked_and_brings_back_the_start_address():
+    """Le retour se fait sur l'adresse d'ouverture, nonce compris : une page
+    étrangère a pu chasser l'appli avant qu'elle range son nonce."""
+    window = shell._create_window(START, shell.NativeApi())
+    try:
+        # pywebview y abonne aussi son propre `DOM.__on_loaded`.
+        keepers = [f for f in window.events.loaded._items if getattr(f, "__name__", "") == "keep_app"]
+        assert len(keepers) == 1
+        loaded: list = []
+        keepers[0](types.SimpleNamespace(get_current_url=lambda: "file:///tmp/piege.html", load_url=loaded.append))
+        assert loaded == [START]
+    finally:
+        webview.windows.remove(window)
+
+
+@pytest.mark.parametrize("url", LOADED_PAGES)
 def test_a_foreign_page_is_replaced_by_the_app(url):
     loaded: list = []
     window = types.SimpleNamespace(get_current_url=lambda: url, load_url=loaded.append)
 
-    shell._keep_app_in_window(window)
+    shell._keep_app_in_window(window, START)
 
-    assert loaded == ["http://127.0.0.1:8756/"]  # sans nonce : la page le relit dans son stockage
+    assert loaded == [START]
 
 
-@pytest.mark.parametrize("url", ["http://127.0.0.1:8756/", "http://127.0.0.1:8756/reader/3?lt=abc"])
-def test_the_app_itself_is_left_alone(url):
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1:8756/",
+    "http://127.0.0.1:8756/reader/3?lt=abc",
+    "about:blank",  # page vide : un moteur peut en passer une au démarrage
+    None,
+])
+def test_the_app_and_empty_pages_are_left_alone(url):
+    """Remplacer une page vide, ce serait courir contre l'ouverture de l'appli
+    (et `pick_pdf` lui reste fermé de toute façon)."""
     window = types.SimpleNamespace(get_current_url=lambda: url, load_url=lambda u: pytest.fail("rechargement inutile"))
-    shell._keep_app_in_window(window)
+    shell._keep_app_in_window(window, START)
+
+
+def test_a_foreign_home_address_is_never_loaded():
+    loaded: list = []
+    window = types.SimpleNamespace(get_current_url=lambda: "file:///tmp/piege.html", load_url=loaded.append)
+    shell._keep_app_in_window(window, "https://example.test/")
+    assert loaded == ["http://127.0.0.1:8756/"]
 
 
 def test_the_menu_brings_the_app_back_from_a_foreign_page():
