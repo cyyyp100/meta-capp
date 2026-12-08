@@ -89,11 +89,13 @@ def test_server_accepts_only_its_own_account_and_root(tables, uid, trusted):
     assert loopback_owner.client_is_trusted(SERVER, BROWSER) is trusted
 
 
-def test_a_hidden_client_socket_is_another_account(tables):
-    """Noyau durci qui ne montre que nos sockets : notre bout y est, l'autre
-    non — c'est bien un autre compte. (Piège : `False == 0`, uid de root.)"""
+def test_a_client_outside_the_table_says_nothing(tables):
+    """Notre bout y est, l'autre non. Sur un noyau ordinaire, la socket d'un
+    autre compte y figure toujours : celle-là vient d'ailleurs (navigateur de
+    Windows et WSL2 en réseau « miroir »). Refuser rendrait l'appli muette ;
+    la vérification s'efface et le nonce reste la garde."""
     _browser_connects(tables, uid=None)
-    assert loopback_owner.client_is_trusted(SERVER, BROWSER) is False
+    assert loopback_owner.client_is_trusted(SERVER, BROWSER) is None
 
 
 def test_a_table_without_our_own_socket_says_nothing(tables):
@@ -160,9 +162,11 @@ def test_ollama_must_belong_to_us_root_or_a_system_account(tables, uid, trusted)
     assert loopback_owner.server_is_trusted(CLIENT, OLLAMA) is trusted
 
 
-def test_a_hidden_listener_is_another_account(tables):
+def test_an_ollama_outside_the_table_says_nothing(tables):
+    """Ollama de Windows joint depuis WSL2 en réseau « miroir » : la socket qui
+    accepte n'est pas sous Linux. Le refuser couperait un vrai montage."""
     _we_connect_to_ollama(tables, uid=None)
-    assert loopback_owner.server_is_trusted(CLIENT, OLLAMA) is False
+    assert loopback_owner.server_is_trusted(CLIENT, OLLAMA) is None
 
 
 def test_uid_min_comes_from_login_defs(tables, tmp_path, monkeypatch):

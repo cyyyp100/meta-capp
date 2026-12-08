@@ -29,8 +29,8 @@ machine often has several accounts, and they all share `127.0.0.1`. Another acco
 not reach a learner's data or session through the local server, take over the app's
 window by holding its port first, or read what the app sends to Ollama. A second launch
 reopens a running instance only once it proves it knows that instance's token; on Linux,
-the server refuses connections opened by another account, and the app sends nothing to
-an Ollama that another account runs. **Known limit:** on macOS and Windows, an Ollama
+the server refuses connections that the kernel shows as opened by another account, and the
+app sends nothing to an Ollama that the kernel shows as run by another account. **Known limit:** on macOS and Windows, an Ollama
 started by another account and holding `127.0.0.1:11434` is not detected — the app would
 use it, as it uses an Ollama shared between the accounts of a family Mac.
 

@@ -14,11 +14,15 @@
 #     la connexion aboutit chez notre compte, chez root ou chez un compte
 #     système (`server_is_trusted`) : l'installateur officiel crée `ollama`.
 #
-# On ne sait pas toujours répondre : autre système que Linux, table illisible,
-# ou table où notre PROPRE bout ne figure pas (WSL1, bac à sable). La réponse
-# est alors `None` et la vérification s'efface : les autres gardes restent
-# seules juges. Un noyau durci qui ne montre que nos propres sockets donne au
-# contraire la bonne réponse : notre bout y est, celui d'un autre compte non.
+# On ne sait pas toujours répondre, et la réponse est alors `None` : la
+# vérification s'efface, les autres gardes (le nonce d'abord) restent seules
+# juges. C'est le cas ailleurs que sous Linux, quand la table est illisible,
+# quand notre PROPRE bout n'y figure pas (WSL1, bac à sable), et quand l'AUTRE
+# bout n'y figure pas. Sur un noyau ordinaire, la socket d'un autre compte de la
+# machine y est toujours ; un bout absent vient d'ailleurs : d'une autre machine
+# virtuelle (WSL2 en réseau « miroir » : navigateur ou Ollama de Windows), ou
+# d'un noyau durci qui cache les sockets des autres comptes — et qui cache
+# alors aussi leurs lignes de commande, d'où le nonce ne peut plus fuir.
 from __future__ import annotations
 
 import functools
@@ -37,11 +41,6 @@ DEFAULT_UID_MIN = 1000
 ROOT_UID = 0
 
 _warned_unknown = False
-
-# Notre bout de la connexion est dans la table, l'autre non : socket cachée,
-# donc d'un autre compte. Un objet à part, jamais un booléen : `False == 0`,
-# et 0 est le uid de root.
-HIDDEN = object()
 
 
 def supported() -> bool:
@@ -84,11 +83,9 @@ def _rows() -> list[tuple[str, str, str]] | None:
     return rows if readable else None
 
 
-def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | object | None:
-    """uid de la socket à l'AUTRE bout de la connexion `own` ↔ `peer`.
-
-    `None` : on ne peut pas savoir. `HIDDEN` : notre bout est visible mais pas
-    l'autre. Sinon, le uid."""
+def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | None:
+    """uid de la socket à l'AUTRE bout de la connexion `own` ↔ `peer` ; None :
+    on ne peut pas savoir (voir l'en-tête du module)."""
     if not supported():
         return None
     own_keys, peer_keys = _endpoint_keys(*own), _endpoint_keys(*peer)
@@ -111,7 +108,9 @@ def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | object | Non
     if not own_seen:
         _warn_unknown("notre propre socket n'y figure pas")
         return None
-    return HIDDEN if peer_uid is None else peer_uid
+    if peer_uid is None:
+        _warn_unknown("l'autre bout n'y figure pas (autre machine virtuelle, noyau durci)")
+    return peer_uid
 
 
 def _warn_unknown(why: str) -> None:
@@ -141,7 +140,7 @@ def client_is_trusted(server_end: tuple[str, int], client_end: tuple[str, int]) 
     uid = _peer_uid(server_end, client_end)
     if uid is None:
         return None
-    return uid is not HIDDEN and uid in (os.getuid(), ROOT_UID)
+    return uid in (os.getuid(), ROOT_UID)
 
 
 def server_is_trusted(client_end: tuple[str, int], server_end: tuple[str, int]) -> bool | None:
@@ -152,6 +151,4 @@ def server_is_trusted(client_end: tuple[str, int], server_end: tuple[str, int]) 
     uid = _peer_uid(client_end, server_end)
     if uid is None:
         return None
-    if uid is HIDDEN:
-        return False
     return uid in (os.getuid(), ROOT_UID) or uid < uid_min()
