@@ -52,6 +52,7 @@ from llm.prompts import (
     build_rephrasing_prompt,
     build_session_summary_prompt,
     build_document_digest_prompt,
+    page_image_attached,
 )
 from llm.schema_json import (
     parse_chapter_summary,
@@ -808,22 +809,23 @@ def generate_question_async(
     on_error,
     model: str = "",
 ) -> None:
-    prompt = build_question_prompt(
-        paragraph=context.get("paragraph") or context.get("text") or "",
-        chapter_title=context.get("chapter_title", ""),
-        doc_title=context.get("doc_title", ""),
-        metacog_profile=context.get("metacog_profile") or {},
-        history=context.get("history") or [],
-        session_gauges=context.get("session_gauges") or {},
-        recent_question_types=context.get("recent_question_types") or [],
-        preferred_question_type=context.get("preferred_question_type"),
-        source_block_id=context.get("source_block_id"),
-        has_existing_question=bool(context.get("has_existing_question", False)),
-        standalone=bool(context.get("standalone", False)),
-        past_struggles=context.get("past_struggles") or [],
-        user_highlights=context.get("user_highlights") or [],
-        selected_snippets=context.get("selected_snippets") or [],
-    )
+    with page_image_attached(bool(context.get("image_paths"))):
+        prompt = build_question_prompt(
+            paragraph=context.get("paragraph") or context.get("text") or "",
+            chapter_title=context.get("chapter_title", ""),
+            doc_title=context.get("doc_title", ""),
+            metacog_profile=context.get("metacog_profile") or {},
+            history=context.get("history") or [],
+            session_gauges=context.get("session_gauges") or {},
+            recent_question_types=context.get("recent_question_types") or [],
+            preferred_question_type=context.get("preferred_question_type"),
+            source_block_id=context.get("source_block_id"),
+            has_existing_question=bool(context.get("has_existing_question", False)),
+            standalone=bool(context.get("standalone", False)),
+            past_struggles=context.get("past_struggles") or [],
+            user_highlights=context.get("user_highlights") or [],
+            selected_snippets=context.get("selected_snippets") or [],
+        )
     return _run_json_async(
         "question",
         prompt,
@@ -841,15 +843,16 @@ def evaluate_answer_async(
     on_error,
     model: str = "",
 ) -> None:
-    prompt = build_evaluation_prompt(
-        question=context.get("question") or {},
-        user_answer=context.get("user_answer") or context.get("answer_text") or "",
-        paragraph=context.get("paragraph") or "",
-        metacog_profile=context.get("metacog_profile") or {},
-        history=context.get("history") or [],
-        past_struggles=context.get("past_struggles") or [],
-        objective_verdict=context.get("objective_verdict") or "",
-    )
+    with page_image_attached(bool(context.get("image_paths"))):
+        prompt = build_evaluation_prompt(
+            question=context.get("question") or {},
+            user_answer=context.get("user_answer") or context.get("answer_text") or "",
+            paragraph=context.get("paragraph") or "",
+            metacog_profile=context.get("metacog_profile") or {},
+            history=context.get("history") or [],
+            past_struggles=context.get("past_struggles") or [],
+            objective_verdict=context.get("objective_verdict") or "",
+        )
     return _run_json_async(
         "evaluation",
         prompt,
@@ -868,22 +871,23 @@ def answer_user_question_async(
     model: str = "",
 ) -> None:
     """Question libre posée à la bulle assistant (contexte = snapshot de page)."""
-    prompt = build_assistant_answer_prompt(
-        page_text=context.get("page_text") or context.get("paragraph") or "",
-        user_question=context.get("user_question") or "",
-        doc_title=context.get("doc_title", ""),
-        chapter_title=context.get("chapter_title", ""),
-        page_number=context.get("page_number"),
-        metacog_profile=context.get("metacog_profile") or {},
-        session_gauges=context.get("session_gauges") or {},
-        recent_exchanges=context.get("recent_exchanges") or [],
-        related_flashcards=context.get("related_flashcards") or [],
-        selected_snippets=context.get("selected_snippets") or [],
-        user_highlights=context.get("user_highlights") or [],
-        retrieved_passages=context.get("retrieved_passages") or [],
-        whole_document_search=bool(context.get("whole_document_search")),
-        previous_turn=context.get("previous_turn"),
-    )
+    with page_image_attached(bool(context.get("image_paths"))):
+        prompt = build_assistant_answer_prompt(
+            page_text=context.get("page_text") or context.get("paragraph") or "",
+            user_question=context.get("user_question") or "",
+            doc_title=context.get("doc_title", ""),
+            chapter_title=context.get("chapter_title", ""),
+            page_number=context.get("page_number"),
+            metacog_profile=context.get("metacog_profile") or {},
+            session_gauges=context.get("session_gauges") or {},
+            recent_exchanges=context.get("recent_exchanges") or [],
+            related_flashcards=context.get("related_flashcards") or [],
+            selected_snippets=context.get("selected_snippets") or [],
+            user_highlights=context.get("user_highlights") or [],
+            retrieved_passages=context.get("retrieved_passages") or [],
+            whole_document_search=bool(context.get("whole_document_search")),
+            previous_turn=context.get("previous_turn"),
+        )
     return _run_json_async(
         "assistant_answer",
         prompt,
@@ -919,10 +923,11 @@ def generate_rephrasing_async(
     on_error,
     model: str = "",
 ) -> None:
-    prompt = build_rephrasing_prompt(
-        paragraph=context.get("paragraph") or "",
-        attempt_count=int(context.get("attempt_count") or 0),
-    )
+    with page_image_attached(bool(context.get("image_paths"))):
+        prompt = build_rephrasing_prompt(
+            paragraph=context.get("paragraph") or "",
+            attempt_count=int(context.get("attempt_count") or 0),
+        )
     return _run_json_async(
         "rephrasing",
         prompt,

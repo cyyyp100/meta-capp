@@ -6,6 +6,8 @@ import math
 import random
 import re
 import string
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 import i18n as _i18n
 from config import question_types
@@ -263,14 +265,33 @@ def _previous_turn_allowed() -> bool:
     return active_profile().tier != "tiny"
 
 
+# L'image de la page est-elle jointe à CET appel ? Posé par `page_image_attached`
+# autour de la construction d'un prompt (llm/ollama_client) ; None hors d'un
+# appel (tests d'un prompt seul) : on suit alors la capacité du modèle.
+_PAGE_IMAGE_ATTACHED: ContextVar[bool | None] = ContextVar("page_image_attached", default=None)
+
+
+@contextmanager
+def page_image_attached(attached: bool):
+    """Les prompts construits dans ce bloc ne parlent d'une image que si elle est
+    jointe (B6 : une page de texte part sans son image)."""
+    token = _PAGE_IMAGE_ATTACHED.set(bool(attached))
+    try:
+        yield
+    finally:
+        _PAGE_IMAGE_ATTACHED.reset(token)
+
+
 def _image_attached() -> bool:
     """Le modèle actif voit-il la page ? Sinon, aucune consigne ne parle d'une
     image : `llm/ollama_client` l'écarte avant l'appel (`supports_images`), et
     un petit modèle à qui l'on dit « une image est jointe » en invente le
-    contenu. Import tardif : la politique « quel modèle » est un service."""
+    contenu. Même règle quand l'appel part sans image (B6 : page de texte).
+    Import tardif : la politique « quel modèle » est un service."""
     from services.llm_models import active_profile
 
-    return active_profile().supports_images
+    attached = _PAGE_IMAGE_ATTACHED.get()
+    return active_profile().supports_images and attached is not False
 
 
 def build_question_prompt(
@@ -3774,6 +3795,11 @@ def build_assistant_answer_prompt(
     exchanges = "\n".join(exchanges_lines) if exchanges_lines else _t("(aucun)", "(none)")
     flashcards = _format_related_flashcards(related_flashcards) or _t("(aucune)", "(none)")
     page_label = f"{page_number}" if page_number else "?"
+    # Seulement si l'image part vraiment (B6 : une page de texte part sans).
+    image_note = _t(
+        "\nUne image est jointe : c'est la page PDF rendue elle-même — la source primaire, dont le texte ci-dessus n'est que l'extraction : fie-toi à elle pour les notations, les figures et la mise en page.\n",
+        "\nAn image is attached: it is the rendered PDF page itself — the primary source, of which the text above is only the extraction: trust it for notations, figures and layout.\n",
+    ) if _image_attached() else ""
 
     if _i18n.current_lang() == "en":
         return f"""You are Clikoda, the reading assistant bubble of MetaC-App. The student reads a PDF freely and just asked you a question by clicking on your bubble.
@@ -3795,9 +3821,7 @@ Question de l'étudiant:
 ---
 {(user_question or "")[:500]}
 ---
-
-If an image is attached, it is the rendered PDF page itself — the primary source, of which the text above is only the extraction: trust it for notations, figures and layout.
-
+{image_note}
 Respond in valid JSON, without Markdown:
 {{
   "answer": "clear, pedagogical answer IN ENGLISH grounded in the visible page, then a general supplement if useful",
@@ -3851,9 +3875,7 @@ Question de l'étudiant :
 ---
 {(user_question or "")[:500]}
 ---
-
-Si une image est jointe, c'est la page PDF rendue elle-même — la source primaire, dont le texte ci-dessus n'est que l'extraction : fie-toi à elle pour les notations, les figures et la mise en page.
-
+{image_note}
 Réponds en JSON valide, sans Markdown :
 {{
   "answer": "réponse claire et pédagogique EN FRANÇAIS ancrée dans la page visible, puis un complément général si utile",

@@ -314,6 +314,40 @@ def page_text(doc_id: int, page: int) -> str:
     return text
 
 
+# Ce que montre une page (figures, formules), pour joindre ou non son image au
+# modèle (B6) : même clé, même invalidation que le texte des pages.
+_PAGE_VISUALS_CACHE: OrderedDict[tuple[int, int], tuple[float, dict]] = OrderedDict()
+
+
+def page_visuals(doc_id: int, page: int) -> dict:
+    """`PdfDocument.page_visuals` d'une page, en cache. `{}` pour un fichier de
+    code, un fichier introuvable ou une page illisible : l'appelant décide
+    alors sans."""
+    doc = _get_document(doc_id)
+    if doc is None or doc.get("extraction_engine") == "code" or file_missing(doc.get("path")):
+        return {}
+    key = (int(doc_id), int(page))
+    mtime = _mtime(doc.get("path"))
+    cached = _PAGE_VISUALS_CACHE.get(key)
+    if cached is not None and cached[0] == mtime:
+        _PAGE_VISUALS_CACHE.move_to_end(key)
+        return cached[1]
+    with PdfDocument(doc["path"]) as pdf:
+        visuals = pdf.page_visuals(page)
+    _PAGE_VISUALS_CACHE[key] = (mtime, visuals)
+    _PAGE_VISUALS_CACHE.move_to_end(key)
+    while len(_PAGE_VISUALS_CACHE) > _PAGE_TEXT_CACHE_MAX:
+        _PAGE_VISUALS_CACHE.popitem(last=False)
+    return visuals
+
+
+def _forget_page_memory(doc_id: int) -> None:
+    """Oublie le texte et les visuels des pages d'un document gardés en mémoire."""
+    for cache in (_PAGE_TEXT_CACHE, _PAGE_VISUALS_CACHE):
+        for key in [k for k in cache if k[0] == int(doc_id)]:
+            cache.pop(key, None)
+
+
 def _mtime(path: str | None) -> float:
     try:
         return os.path.getmtime(str(path))
@@ -348,8 +382,7 @@ def clear_reader_cache(doc_id: int) -> None:
     et son index de recherche (Ctrl/Cmd+F), qui ne sert qu'au lecteur ouvert."""
     from services import reader_find
 
-    for key in [k for k in _PAGE_TEXT_CACHE if k[0] == int(doc_id)]:
-        _PAGE_TEXT_CACHE.pop(key, None)
+    _forget_page_memory(doc_id)
     reader_find.forget(doc_id)
     doc = _get_document(doc_id)
     if doc and doc.get("path"):
@@ -361,6 +394,7 @@ def forget_all_page_texts() -> None:
     d'être remplacée (restauration, « Tout effacer »), et un document de la
     nouvelle base peut reprendre l'identifiant d'un ancien."""
     _PAGE_TEXT_CACHE.clear()
+    _PAGE_VISUALS_CACHE.clear()
 
 
 def forget_path_caches(doc_id: int, path: str | None, engine: str | None) -> None:
@@ -371,8 +405,7 @@ def forget_path_caches(doc_id: int, path: str | None, engine: str | None) -> Non
     suppression et la re-liaison (services/relink)."""
     from services import reader_find
 
-    for key in [k for k in _PAGE_TEXT_CACHE if k[0] == int(doc_id)]:
-        _PAGE_TEXT_CACHE.pop(key, None)
+    _forget_page_memory(doc_id)
     reader_find.forget(doc_id)
     if not path or engine == "code":
         return

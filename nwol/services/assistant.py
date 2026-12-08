@@ -6,9 +6,10 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Callable
 
-from config import question_types
+from config import question_types, settings
 from config.settings import ASSISTANT_FLASHCARD_POOL, FORCE_QUESTION_TYPE
 from db.answers import get_recurring_struggles
 from db.chapters import get_chapters
@@ -94,10 +95,56 @@ def _page_image_paths(doc_id: int, page: int) -> list[str]:
         return []
     if _served_as_text_blocks(doc_id, page):
         return []
+    if not _safe(lambda: page_needs_image(doc_id, page), True):
+        return []
     # Un document marqué lent par PDFium (B5) n'est pas rendu pour le modèle :
     # le rendu tiendrait le verrou moteur ET la file LLM. Le texte suffit.
     path = _safe(lambda: library.render_page(doc_id, page, _ASSISTANT_IMAGE_ZOOM, skip_if_slow=True), None)
     return [path] if path else []
+
+
+# Caractères qui signent une formule dans le texte extrait : opérateurs et
+# relations, flèches, lettres grecques, marques combinantes (accents de LaTeX).
+_MATH_CHARS = frozenset("∑∏∫∮√∞≈≠≡≤≥≪≫→←↔⇒⇐⇔↦∈∉∋⊂⊃⊆⊇∪∩∧∨¬∀∃∄∂∇±∓×÷·∘′″‖∥⟨⟩⌊⌋⌈⌉")
+
+
+def _math_char_ratio(text: str) -> float:
+    chars = [c for c in text if not c.isspace()]
+    if not chars:
+        return 0.0
+    math = 0
+    for char in chars:
+        category = unicodedata.category(char)
+        if (
+            char in _MATH_CHARS
+            or category == "Sm"
+            or category.startswith("M")
+            or "\u0370" <= char <= "\u03ff"  # grec
+        ):
+            math += 1
+    return math / len(chars)
+
+
+def page_needs_image(doc_id: int, page: int) -> bool:
+    """L'image de la page aide-t-elle le modèle ? (B6, réglages
+    `PAGE_IMAGE_*`). Oui pour une page avec peu de texte extrait, une figure
+    (images, tracés) ou des formules ; non pour une page de texte, que
+    l'extraction rend fidèlement : la réponse arrive plus vite, sans les ~270
+    tokens de la vision. Dans le doute (page illisible), oui."""
+    text = library.page_text(doc_id, page) or ""
+    if len(text.strip()) < settings.PAGE_IMAGE_MIN_TEXT_CHARS:
+        return True
+    if _math_char_ratio(text) >= settings.PAGE_IMAGE_MATH_CHAR_RATIO:
+        return True
+    visuals = library.page_visuals(doc_id, page)
+    if not visuals or visuals.get("capped"):
+        return True
+    if visuals.get("image_area_ratio", 0.0) >= settings.PAGE_IMAGE_MIN_FIGURE_AREA:
+        return True
+    if visuals.get("path_count", 0) >= settings.PAGE_IMAGE_MIN_PATHS:
+        return True
+    text_objects = visuals.get("text_objects", 0)
+    return bool(text_objects) and visuals.get("math_font_objects", 0) / text_objects >= settings.PAGE_IMAGE_MATH_FONT_SHARE
 
 
 def _served_as_text_blocks(doc_id: int, page: int) -> bool:

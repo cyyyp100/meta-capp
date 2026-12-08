@@ -1177,6 +1177,9 @@ CHAPTER_MAX_CANDIDATES = 2000
 # carte : un texte plus long est rendu tel quel. Les champs réparés (question,
 # choix, réponse attendue, cartes) font quelques centaines de caractères.
 MATH_REPAIR_MAX_CHARS = 4000
+# Objets d'une page parcourus au plus pour savoir ce qu'elle montre (B6,
+# `PdfDocument.page_visuals`) : au-delà, la page compte comme une figure.
+PAGE_OBJECTS_MAX = 4000
 # Lecture du JSON d'une sortie du modèle (llm/schema_json.py) : départs `{` / `[`
 # essayés au plus pour trouver une valeur équilibrée. La valeur utile est en
 # tête ; une réponse faite de crochets coûtait un parcours par caractère.
@@ -1416,6 +1419,25 @@ SESSION_HEARTBEAT_S = 60.0
 READING_ESTIMATE_DEFAULT_PAGE_S = 120.0
 READING_ESTIMATE_MIN_PAGES = 5       # échantillons pour se fier à une médiane
 READING_ESTIMATE_WINDOW = 200        # échantillons récents gardés (l'allure change)
+
+# ── Image de la page jointe au modèle (lot B, B6) ───────────────────────────
+# L'image d'une page coûte du temps (encodage de la vision, ~270 tokens) et
+# n'apporte rien sur une page de texte bien extrait. Elle n'est jointe que si la
+# page en a besoin (`services/assistant.page_needs_image`) :
+#   - peu de texte extrait (page scannée, page de titre, figure pleine page) ;
+#   - une figure : images couvrant une part de la page, ou des tracés (schémas,
+#     courbes, tableaux à filets) ;
+#   - des formules : caractères mathématiques dans le texte, ou objets texte en
+#     police mathématique (CMMI, CMSY… : l'extraction d'une formule LaTeX est
+#     souvent illisible).
+# Réglé sur les 131 pages de doc_test/CS_report_template.pdf (2026-12-08) : 37
+# pages gardent l'image (2 sans texte, 13 à figures, 26 à formules), 94 pages de
+# texte s'en passent ; comparaison à l'aveugle dans architecture/37.
+PAGE_IMAGE_MIN_TEXT_CHARS = 200
+PAGE_IMAGE_MIN_FIGURE_AREA = 0.05
+PAGE_IMAGE_MIN_PATHS = 20
+PAGE_IMAGE_MATH_CHAR_RATIO = 0.02
+PAGE_IMAGE_MATH_FONT_SHARE = 0.08
 
 # ── Recherche dans le document (Ctrl/Cmd+F du lecteur) ───────────────────────
 # Insensible aux accents et à la casse, à travers les mots coupés en fin de

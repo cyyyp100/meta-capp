@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,6 +11,27 @@ from config import settings
 from pdf_viewer import engine
 
 logger = logging.getLogger("pdf_viewer.document")
+
+# Polices des formules : Computer Modern et Latin Modern mathématiques (LaTeX),
+# AMS, STIX, Cambria Math, Symbol… (B6, `page_visuals`).
+_MATH_FONT_RE = re.compile(r"CMMI|CMSY|CMEX|LMMath|MSAM|MSBM|STIX|Math|Symbol|rsfs|eufm|esint|wasy", re.I)
+
+
+def _font_name(text_object) -> str:
+    """Nom de base de la police d'un objet texte (vide si illisible)."""
+    import ctypes
+
+    import pypdfium2.raw as pdfium_c
+
+    font = pdfium_c.FPDFTextObj_GetFont(text_object.raw)
+    if not font:
+        return ""
+    size = pdfium_c.FPDFFont_GetBaseFontName(font, None, 0)
+    if size <= 0 or size > 512:
+        return ""
+    buffer = ctypes.create_string_buffer(size)
+    pdfium_c.FPDFFont_GetBaseFontName(font, buffer, size)
+    return buffer.value.decode("utf-8", "replace")
 
 # Accents posés en glyphe à part : les PDF LaTeX en codage OT1 dessinent « é »
 # comme un « ´ » placé au-dessus d'un « e », et PDFium extrait les deux, dans
@@ -384,6 +406,46 @@ class PdfDocument:
         except Exception as exc:  # pragma: no cover - défensif
             logger.debug("line_sizes page %s: %s", page_number, exc)
             return []
+
+    def page_visuals(self, page_number: int) -> dict:
+        """Ce que la page montre en plus de son texte, pour décider si son image
+        aide le modèle (B6) : figures (images, tracés) et formules (polices
+        mathématiques).
+
+        `{path_count, image_area_ratio, text_objects, math_font_objects,
+        capped}`. Les objets viennent de l'auteur du PDF : au plus
+        `PAGE_OBJECTS_MAX` sont parcourus (`capped` le dit), formulaires
+        compris sur deux niveaux. Page absente : un dict vide."""
+        import pypdfium2.raw as pdfium_c
+
+        visuals = {"path_count": 0, "image_area_ratio": 0.0, "text_objects": 0, "math_font_objects": 0, "capped": False}
+        try:
+            with self._page(page_number) as page:
+                if page is None:
+                    return {}
+                width, height = page.get_size()
+                area = max(1.0, float(width) * float(height))
+                image_area = 0.0
+                seen = 0
+                for obj in page.get_objects(max_depth=2):
+                    seen += 1
+                    if seen > settings.PAGE_OBJECTS_MAX:
+                        visuals["capped"] = True
+                        break
+                    if obj.type == pdfium_c.FPDF_PAGEOBJ_PATH:
+                        visuals["path_count"] += 1
+                    elif obj.type == pdfium_c.FPDF_PAGEOBJ_IMAGE:
+                        left, bottom, right, top = obj.get_pos()
+                        image_area += max(0.0, right - left) * max(0.0, top - bottom)
+                    elif obj.type == pdfium_c.FPDF_PAGEOBJ_TEXT:
+                        visuals["text_objects"] += 1
+                        if _MATH_FONT_RE.search(_font_name(obj)):
+                            visuals["math_font_objects"] += 1
+                visuals["image_area_ratio"] = min(1.0, image_area / area)
+        except Exception as exc:  # pragma: no cover - défensif
+            logger.debug("page_visuals page %s: %s", page_number, exc)
+            return {}
+        return visuals
 
     # --- Accès bas niveau à la page de texte -------------------------------
     #
