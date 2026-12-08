@@ -27,3 +27,11 @@ export const MATH_MAX_EXPAND = 1000;
 export const SELECTION_CARD_QUOTE_MAX_CHARS = 1500;
 export const SELECTION_CARD_FIELD_MAX_CHARS = 400;
 export const SELECTION_CARD_MAX_CARDS = 3;
+
+/**
+ * Centres d'intérêt de l'accueil d'une langue (B9) — copies de
+ * `LANG_INTERESTS_MAX` et `LANG_INTEREST_MAX_CHARS` (`nwol/config/settings.py`),
+ * que le serveur applique de toute façon.
+ */
+export const LANG_INTERESTS_MAX = 8;
+export const LANG_INTEREST_MAX_CHARS = 40;

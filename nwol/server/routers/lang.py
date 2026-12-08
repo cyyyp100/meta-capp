@@ -1,10 +1,18 @@
 # server/routers/lang.py — Module Langues (profil, séances, feuilleton).
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from typing import Annotated
 
-from config.settings import LANG_CORRECTION_MAX_CHARS, LANG_NAME_MAX_CHARS, LANG_WRITING_MAX_CHARS
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field, StringConstraints
+
+from config.settings import (
+    LANG_CORRECTION_MAX_CHARS,
+    LANG_INTEREST_REQUEST_MAX_CHARS,
+    LANG_INTERESTS_REQUEST_MAX,
+    LANG_NAME_MAX_CHARS,
+    LANG_WRITING_MAX_CHARS,
+)
 from services import lang_hook, lang_runs, lang_writing
 from services.lang import (
     complete_lesson,
@@ -147,7 +155,11 @@ def placement_skip_route(body: LessonBody) -> dict:
 # La logique vit dans services/lang_runs.py ; ici, seulement la forme HTTP.
 
 class OnboardingBody(BaseModel):
-    interests: list[str] = Field(default_factory=list, max_length=12)
+    # Saisie de l'élève, envoyée au modèle : bornée ici, puis coupée, dédoublonnée
+    # et plafonnée par le service (`lang_runs.clean_interests`, B9).
+    interests: list[Annotated[str, StringConstraints(max_length=LANG_INTEREST_REQUEST_MAX_CHARS)]] = Field(
+        default_factory=list, max_length=LANG_INTERESTS_REQUEST_MAX
+    )
     has_studied: bool = False
 
 

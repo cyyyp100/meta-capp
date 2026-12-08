@@ -76,6 +76,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   *Flashcard*: write a quick card yourself (the passage is its answer), or let
   Clikoda suggest one to three cards that you read over and edit before keeping
   them. The card keeps the page and the passage it came from.
+- **Interests are added with Enter.** When you start a language, type a
+  keyword then press Enter: it appears first, already selected. Typing again an
+  interest that is already there — whatever its capitals or accents — selects
+  it instead of adding a copy.
 
 ### Changed
 
@@ -87,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Starting a language with many interests no longer fails.** Ticking all
+  the suggested interests and adding a few of your own was refused; the first
+  eight are now kept.
 - **Chapters come from the PDF's own table of contents.** Since the PDF engine
   update of 0.1.0, the bookmarks of a PDF were ignored and its chapters were always
   guessed from font sizes. Documents imported from now on use them again; already

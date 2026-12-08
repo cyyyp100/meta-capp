@@ -756,6 +756,16 @@ LANG_LEGACY_WEAK_POINTS = 5             # points faibles transmis au prompt
 LANG_LEGACY_REVISION_DUE_CARDS = 8      # cartes dues ajoutées à un créneau de révision
 
 # ── Module Langues, méthode « feuilleton » (langues du pilote) ────────────────
+# Centres d'intérêt de l'accueil d'une langue : saisis par l'élève, envoyés au
+# modèle (bible du feuilleton). Au plus LANG_INTERESTS_MAX, chacun coupé à
+# LANG_INTEREST_MAX_CHARS caractères, sans doublon (casse et accents ignorés,
+# B9). Une requête ne peut en porter plus de LANG_INTERESTS_REQUEST_MAX, ni un
+# centre d'intérêt de plus de LANG_INTEREST_REQUEST_MAX_CHARS caractères. Le cas
+# maximal est dans tests/services/test_lang_prompt_budget.py.
+LANG_INTERESTS_MAX = 8
+LANG_INTEREST_MAX_CHARS = 40
+LANG_INTERESTS_REQUEST_MAX = 32
+LANG_INTEREST_REQUEST_MAX_CHARS = 200
 # Une séance = un épisode d'un feuilleton, écrit autour d'UN point du programme.
 # Tout ce qui suit est lu par services/lang_{runs,episodes,progress,activity}.py
 # et nulle part ailleurs redéfini. Valeurs de DÉPART, à calibrer pendant le
