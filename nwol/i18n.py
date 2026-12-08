@@ -41,6 +41,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "menu.about": "À propos",
         # ── Bulle assistante ──────────────────────────────────────────────
         "assistant.mode_changed": "Mode d'accompagnement : {mode}",
+        "assistant.no_questions_in_mode": "Le mode Lecture ne pose pas de questions : passe en Étude pour t'entraîner.",
         "assistant.cancelled": "Demande annulée.",
         # ── Sas de sortie ─────────────────────────────────────────────────
         "session.reflection_q1": "Qu'as-tu compris de plus important dans cette session ?",
@@ -297,6 +298,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "menu.about": "About",
         # ── Assistant bubble ──────────────────────────────────────────────
         "assistant.mode_changed": "Guidance mode: {mode}",
+        "assistant.no_questions_in_mode": "Reading mode asks no questions: switch to Study to practise.",
         "assistant.cancelled": "Request cancelled.",
         # ── Exit screen ───────────────────────────────────────────────────
         "session.reflection_q1": "What is the most important thing you understood in this session?",

@@ -37,6 +37,7 @@ import { DEMO_BEATS, DEMO_QUESTION, DEMO_QUOTES, DEMO_THINKING_MS, type DemoBeat
 import { onEngagement } from "./engagement";
 import { renderMathToHtml } from "./renderMath";
 import { MathText } from "../../components/MathText";
+import { FULL_MODE, useCurrentReadingMode } from "../readingModes/useReadingModes";
 
 interface QaFeedback {
   verdict: string;
@@ -244,7 +245,16 @@ export function ClikodaPanel({
   // renverra ensuite n'a rien à ajouter au fil.
   const cancelledRef = useRef(false);
   const [connected, setConnected] = useState(false);
-  const [mode, setMode] = useState<(typeof MODES)[number]>("normal");
+  // Mode de lecture (lot D) : ses drapeaux décident de « Quiz-moi » et du
+  // sélecteur de sous-mode. La visite guidée garde tout.
+  const readingMode = useCurrentReadingMode();
+  const modeFlags = demo ? FULL_MODE : readingMode.flags;
+  // Sous-mode : celui que l'élève vient de choisir, sinon celui qu'il avait
+  // gardé (préférence `assistant_submode`) — il repartait sur « normal ».
+  const [chosenMode, setMode] = useState<(typeof MODES)[number] | null>(null);
+  const remembered = MODES.find((m) => m === readingMode.submode);
+  const mode = chosenMode ?? remembered ?? "normal";
+  const submodes = MODES.filter((m) => modeFlags.submodes.includes(m));
   // L'encadré de question en jeu (à répondre, puis à clore) ; les encadrés
   // eux-mêmes vivent dans `messages`, à leur place dans le fil.
   const [liveQaId, setLiveQaId] = useState<number | null>(null);
@@ -602,6 +612,18 @@ export function ClikodaPanel({
     };
   }, [docId, demo, ended]);
 
+  // Le mode a changé (badge du lecteur, bibliothèque) : le serveur relit le
+  // réglage et le note au journal de la séance.
+  const lastModeKey = useRef(readingMode.key);
+  useEffect(() => {
+    if (!readingMode.key) return;
+    if (lastModeKey.current && lastModeKey.current !== readingMode.key) {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "reading_mode" }));
+    }
+    lastModeKey.current = readingMode.key;
+  }, [readingMode.key]);
+
   // La page à l'écran, dès que le socket est ouvert (`connected`) : ouvert sur
   // le marque-page, le lecteur n'est pas en page 1 quand le socket s'ouvre, et
   // le serveur doit le savoir avant l'entrée en lecture.
@@ -820,6 +842,8 @@ export function ClikodaPanel({
   function changeMode(m: (typeof MODES)[number]) {
     setMode(m);
     sendRaw({ type: "mode", mode: m });
+    // Mémorisé pour les séances suivantes (lot D).
+    if (!demo) api.setPreferences({ assistant_submode: m }).catch(() => {});
   }
 
   function startQa() {
@@ -992,6 +1016,7 @@ export function ClikodaPanel({
                 recopierait sinon l'explication dans le bouton fermé, qui
                 mangeait la moitié de l'en-tête. Ses enfants explicites
                 réduisent le bouton au seul nom du mode. */}
+            {submodes.length > 0 && (
             <Select value={mode} onValueChange={(v) => changeMode(v as (typeof MODES)[number])}>
               <SelectTrigger
                 size="sm"
@@ -1002,7 +1027,7 @@ export function ClikodaPanel({
                 <SelectValue>{t(`clikoda.mode_${mode}`)}</SelectValue>
               </SelectTrigger>
               <SelectContent>
-                {MODES.map((m) => (
+                {submodes.map((m) => (
                   <SelectItem key={m} value={m} className="text-xs">
                     <span className="flex flex-col">
                       <span className="font-semibold">{t(`clikoda.mode_${m}`)}</span>
@@ -1014,6 +1039,7 @@ export function ClikodaPanel({
                 ))}
               </SelectContent>
             </Select>
+            )}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -1174,15 +1200,17 @@ export function ClikodaPanel({
           <Button variant="chip" size="sm" disabled={busy} onClick={() => action("hook", t("clikoda.curiosity_cmd"))}>
             {t("clikoda.curiosity")}
           </Button>
-          <Button
-            variant="chip"
-            size="sm"
-            disabled={busy}
-            onClick={startQa}
-            className="border-brand text-accent-foreground"
-          >
-            {t("clikoda.quizme")}
-          </Button>
+          {modeFlags.questions && (
+            <Button
+              variant="chip"
+              size="sm"
+              disabled={busy}
+              onClick={startQa}
+              className="border-brand text-accent-foreground"
+            >
+              {t("clikoda.quizme")}
+            </Button>
+          )}
         </div>
 
         {contextChips && contextChips.length > 0 && (

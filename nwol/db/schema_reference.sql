@@ -1,7 +1,7 @@
 -- Schéma de référence de Meta-Capp — GÉNÉRÉ, ne pas éditer à la main.
 --
 -- Forme réelle d'une base neuve après application des migrations
--- (config.settings.DB_SCHEMA_VERSION = 48).
+-- (config.settings.DB_SCHEMA_VERSION = 49).
 -- Régénérer avec :  python scripts/dump_schema.py
 --
 -- Tables créées par une migration mais sans code lecteur ni écrivain
@@ -737,6 +737,13 @@ CREATE TABLE reader_notes (
 CREATE UNIQUE INDEX idx_reader_notes_signet
                ON reader_notes(user_id, document_id, page) WHERE kind = 'signet';
 CREATE INDEX idx_reader_notes_user_doc ON reader_notes(user_id, document_id, page);
+CREATE TABLE reading_mode_changes (
+                   id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                   session_id  INTEGER NOT NULL REFERENCES reading_sessions(id) ON DELETE CASCADE,
+                   mode        TEXT NOT NULL,
+                   changed_at  DATETIME NOT NULL DEFAULT (datetime('now'))
+               );
+CREATE INDEX idx_reading_mode_changes_session ON reading_mode_changes(session_id, id);
 CREATE TABLE reading_sessions (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     document_id  INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -746,7 +753,7 @@ CREATE TABLE reading_sessions (
     pages_read   INTEGER DEFAULT 0,
     duration_s   INTEGER,
     chapters_completed TEXT
-, analysis TEXT, finalized_at DATETIME);
+, analysis TEXT, finalized_at DATETIME, mode TEXT NOT NULL DEFAULT 'etude');
 CREATE TABLE rephrasing (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     question_id       INTEGER REFERENCES questions(id) ON DELETE SET NULL,

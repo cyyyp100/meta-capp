@@ -257,6 +257,11 @@ def run_migrations(conn) -> None:
         _set_version(conn, 48)
         current = 48
 
+    if current < 49 <= TARGET_SCHEMA_VERSION:
+        _migrate_to_v49(conn)
+        _set_version(conn, 49)
+        current = 49
+
     if current < TARGET_SCHEMA_VERSION:
         _set_version(conn, TARGET_SCHEMA_VERSION)
 
@@ -2152,6 +2157,38 @@ def _migrate_to_v48(conn) -> None:
         _ensure_column(conn, "flashcards", "source_page", "INTEGER")
         _ensure_column(conn, "flashcards", "source_quote", "TEXT")
     logger.info("Migration SQLite v48 terminée")
+
+
+def _migrate_to_v49(conn) -> None:
+    """Une séance de lecture garde son mode, et ses changements de mode (lot D).
+
+    Les modes de lecture (Lecture, Étude) ne vivent pas la même séance : la
+    Lecture n'a ni sas ni question, et pèse moins sur le profil. Le profil doit
+    donc savoir, à la finalisation, dans quel mode la séance a été lue — et
+    l'élève peut changer de mode en cours de route, depuis le lecteur :
+
+    * `reading_sessions.mode` — le mode courant de la séance. Les séances
+      d'avant les modes ont été lues comme l'Étude d'aujourd'hui : 'etude' ;
+    * `reading_mode_changes` — un journal daté (le mode d'ouverture, puis
+      chaque changement), d'où vient le poids de la séance, au temps passé
+      dans chaque mode. Il part avec sa séance (ON DELETE CASCADE).
+
+    Rejouable : `_ensure_column` et `CREATE … IF NOT EXISTS`."""
+    logger.info("Migration SQLite v49 démarrée")
+    with conn:
+        _ensure_column(conn, "reading_sessions", "mode", "TEXT NOT NULL DEFAULT 'etude'")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS reading_mode_changes (
+                   id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                   session_id  INTEGER NOT NULL REFERENCES reading_sessions(id) ON DELETE CASCADE,
+                   mode        TEXT NOT NULL,
+                   changed_at  DATETIME NOT NULL DEFAULT (datetime('now'))
+               )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_reading_mode_changes_session ON reading_mode_changes(session_id, id)"
+        )
+    logger.info("Migration SQLite v49 terminée")
 
 
 def _merge_subject(conn, old: str, new: str) -> None:

@@ -88,6 +88,7 @@ from services import (
     llm_models,
     pdf_rag,
     question_flags,
+    reading_modes,
     session,
     session_memory,
     warmup,
@@ -125,7 +126,7 @@ class ReaderMessage(BaseModel):
     type: Literal[
         "viewport", "mode", "focus", "ask", "rephrase", "recap", "hook",
         "start_qa", "qa_answer", "activity", "engage", "pause", "resume", "start_reading",
-        "flag_question",
+        "flag_question", "reading_mode",
     ]
     page: int | None = None
     hidden: bool = False
@@ -290,6 +291,13 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
     # recommandation du LLM. Tant qu'elle dure, tout est figé (cf. end_pause).
     pause = PauseTracker()
     state["live_gauges"] = await loop.run_in_executor(None, session.LiveGauges)
+    # Mode de lecture (lot D) : ce que vit la séance — questions, interventions,
+    # cartes automatiques. Relu à chaque `reading_mode` (le réglage a changé),
+    # jamais pris du message lui-même. Le sous-mode mémorisé repart d'ici.
+    state["reading_mode"] = await loop.run_in_executor(None, reading_modes.current)
+    remembered = await loop.run_in_executor(None, reading_modes.submode)
+    if remembered:
+        state["mode"] = remembered
     # Mémoire de conversation d'une session à l'autre. Best-effort : un document
     # sans historique, ou une lecture qui échoue, laisse simplement la liste vide.
     try:
@@ -630,6 +638,7 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
         request_decision=request_decision,
         on_intervention=on_intervention,
         get_due_flashcard=lambda: next(iter(get_due_flashcards(doc_id=doc_id, limit=1) or []), None),
+        get_spontaneous=lambda: state["reading_mode"].spontaneous,
     )
 
     def save_pages_read(count: int) -> None:
@@ -970,6 +979,17 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
             })
             return
 
+        if kind == "reading_mode":
+            # Le mode a changé (bibliothèque ou badge du lecteur) : relu dans le
+            # réglage, et noté au journal de la séance en cours.
+            state["reading_mode"] = await loop.run_in_executor(None, reading_modes.current)
+            if state["session_id"]:
+                await loop.run_in_executor(None, reading_modes.record, int(state["session_id"]), state["reading_mode"])
+            allowed = state["reading_mode"].submodes
+            if allowed and state["mode"] not in allowed:
+                state["mode"] = ASSISTANT_DEFAULT_MODE
+            return
+
         if kind == "mode":
             mode = str(msg.mode or ASSISTANT_DEFAULT_MODE)
             state["mode"] = mode if mode in ASSISTANT_MODES else ASSISTANT_DEFAULT_MODE
@@ -1049,6 +1069,10 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                 report_error,
             )
         elif kind == "start_qa":
+            if not state["reading_mode"].questions:
+                # Mode sans question (Lecture) : « Quiz-moi » n'existe pas.
+                await out.put({"type": "system", "message": t("assistant.no_questions_in_mode")})
+                return
             sid = msg.session_id
             await out.put(loading("question"))
             qa_gauges = state["live_gauges"].snapshot() if state["live_gauges"] else {}
@@ -1136,18 +1160,20 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                     logger.debug("Persistance de la réponse ignorée", exc_info=True)
                 # Flashcard auto-portante proposée à la bonne réponse : la
                 # politique (verdict, doublon, renvoi au document) est celle
-                # du service. Seule une carte neuve est annoncée.
+                # du service. Seule une carte neuve est annoncée. Un mode sans
+                # carte d'office (lot D) n'en crée aucune.
                 card_id = None
-                try:
-                    card_id = flashcards_service.create_auto_flashcard(
-                        ev.get("flashcard"),
-                        verdict=verdict,
-                        question_id=_qid,
-                        document_id=doc_id,
-                        session_id=_sid,
-                    )
-                except Exception:  # persistance best-effort
-                    logger.debug("Création de la flashcard automatique ignorée", exc_info=True)
+                if state["reading_mode"].auto_flashcards:
+                    try:
+                        card_id = flashcards_service.create_auto_flashcard(
+                            ev.get("flashcard"),
+                            verdict=verdict,
+                            question_id=_qid,
+                            document_id=doc_id,
+                            session_id=_sid,
+                        )
+                    except Exception:  # persistance best-effort
+                        logger.debug("Création de la flashcard automatique ignorée", exc_info=True)
                 flashcard_created = card_id is not None
                 card = ev.get("flashcard") if flashcard_created else None
                 state["qa_prepared"] = None

@@ -552,6 +552,10 @@ export const api = {
     postJSON<{ preferences: Preferences }>("/api/preferences", patch),
   setUserName: (name: string) =>
     postJSON<{ user: { id: number; name: string } }>("/api/preferences/name", { name }),
+  // Modes de lecture (lot D) : leurs drapeaux, servis par le serveur — le
+  // frontend ne connaît aucun nom de mode en dur. Le mode se change par
+  // `setPreferences({ reading_mode })`.
+  readingModes: () => getJSON<ReadingModesPayload>("/api/preferences/reading-modes"),
 
   // ── Clikoda : quel modèle, et peut-il tourner ? ──────────────────────────
   // Lecture seule : le modèle se CHOISIT par `setPreferences({ llm_model })`,
@@ -609,8 +613,28 @@ export type PreferenceKey =
   | "lang_pro_note_dismissed"
   | "llm_model"
   | "llm_economy"
-  | "llm_tiny_note_dismissed";
+  | "llm_tiny_note_dismissed"
+  | "reading_mode"
+  | "assistant_submode";
 export type Preferences = Record<PreferenceKey, string>;
+
+/** Ce que vit une séance dans un mode de lecture (config/settings.READING_MODES). */
+export interface ReadingModeFlags {
+  entry_sas: boolean;
+  exit_sas: boolean;
+  questions: boolean;
+  spontaneous: boolean;
+  auto_flashcards: boolean;
+  submodes: string[];
+}
+
+export interface ReadingModesPayload {
+  modes: Record<string, ReadingModeFlags>;
+  visible: string[];
+  current: string;
+  /** Sous-mode de Clikoda mémorisé ; vide si le mode courant n'en a pas. */
+  submode: string;
+}
 
 export interface PreferencesPayload {
   preferences: Preferences;

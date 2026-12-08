@@ -626,6 +626,23 @@ describe("ClikodaPanel", () => {
     expect(card).not.toHaveTextContent(/partiel|partial/i);
   });
 
+  // Lot D : en mode Lecture, ni « Interroge-moi » ni sélecteur de sous-mode ;
+  // en Étude, le sous-mode gardé est celui qu'on retrouve.
+  it("suit le mode de lecture servi par le serveur", async () => {
+    const flags = { entry_sas: false, exit_sas: false, questions: false, spontaneous: false, auto_flashcards: false, submodes: [] };
+    const spy = vi.spyOn(api, "readingModes").mockResolvedValue({
+      modes: { lecture: flags, etude: { ...flags, questions: true, submodes: ["discret", "normal", "coach"] } },
+      visible: ["lecture", "etude"],
+      current: "lecture",
+      submode: "",
+    });
+    await renderOpenPanel();
+    await screen.findByPlaceholderText(/question sur la page|question about page/i);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /interroge-moi|quiz me/i })).not.toBeInTheDocument());
+    expect(screen.queryByRole("combobox", { name: /mode d'accompagnement|guidance mode/i })).not.toBeInTheDocument();
+    spy.mockRestore();
+  });
+
   // B7 : « Question incorrecte » retire la dernière question corrigée — encadré
   // clos ou non — et le dit ; une fois retirée, l'encadré le montre.
   it("retire la dernière question corrigée sur « Question incorrecte »", async () => {

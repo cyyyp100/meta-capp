@@ -14,6 +14,7 @@ import { api } from "../api/client";
 import { pickDocument } from "../api/platform";
 import type { DocumentSummary, FolderNode } from "../api/types";
 import { DocumentGrid } from "../features/library/DocumentGrid";
+import { ReadingModeSelector } from "../features/readingModes/ReadingModeSelector";
 import { FolderRail } from "../features/library/FolderRail";
 import type { FolderRowHandlers } from "../features/library/FolderRow";
 import { ancestorIds, findFolder, flattenFolders } from "../features/library/folderTree";
@@ -236,6 +237,7 @@ export function Home() {
           <p className="mt-1 mb-0 text-muted-foreground">{t("home.subtitle")}</p>
         </div>
         <div className="flex items-center gap-2">
+          <ReadingModeSelector onChanged={(key) => toast.success(t("reading_mode.changed", { mode: t(`reading_mode.${key}`) }))} />
           <SearchBox value={rawQuery} onChange={setRawQuery} />
           <Button data-tour="import" onClick={handleImport} pending={importing}>
             {!importing && <Plus className="size-4" aria-hidden />}

@@ -612,3 +612,31 @@ def test_v48_gives_cards_a_source_passage_and_keeps_them(fresh_db, monkeypatch):
             (old_card,),
         )
     assert get_flashcard(old_card)["source_page"] == 3
+
+
+def test_v49_gives_reading_sessions_a_mode_and_a_log(fresh_db, monkeypatch):
+    """Une base v48 avec une séance de lecture : la migration lui donne le mode
+    'etude' (celui d'avant les modes) et crée le journal des changements, qui
+    part avec sa séance. Rejouable."""
+    from db import get_connection, migrations
+    from db.schema import SCHEMA_SQL, ensure_default_user
+
+    conn = get_connection()
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 48)
+    with conn:
+        conn.executescript(SCHEMA_SQL)
+        migrations.run_migrations(conn)
+        ensure_default_user(conn)
+        conn.execute("INSERT INTO documents (path, filename, page_count) VALUES ('/tmp/a.pdf', 'a.pdf', 1)")
+        session = conn.execute("INSERT INTO reading_sessions (document_id) VALUES (1)").lastrowid
+
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 49)
+    with conn:
+        migrations.run_migrations(conn)
+        migrations.run_migrations(conn)  # rejouée : aucune erreur, rien ne change
+    assert _schema_version(conn) == 49
+    assert conn.execute("SELECT mode FROM reading_sessions WHERE id=?", (session,)).fetchone()["mode"] == "etude"
+    with conn:
+        conn.execute("INSERT INTO reading_mode_changes (session_id, mode) VALUES (?, 'lecture')", (session,))
+        conn.execute("DELETE FROM reading_sessions WHERE id=?", (session,))
+    assert conn.execute("SELECT COUNT(*) FROM reading_mode_changes").fetchone()[0] == 0

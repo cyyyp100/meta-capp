@@ -64,6 +64,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Two reading modes: Reading and Study.** Choose once, at the top of the
+  library, for all your documents; the badge in the reader changes the same
+  setting. *Reading*: no entry or exit step, no questions, no automatic
+  flashcards — Clikoda answers when you ask, and you can still make flashcards
+  from a selection. The session counts in your reading time, streak and
+  progress, and weighs little on your profile. *Study*: the full ritual, as
+  before. Clikoda's guidance mode (discreet, normal, coach) is remembered from
+  one session to the next.
 - **Multiple-choice questions are corrected at once.** Clikoda now writes the
   explanation and the suggested flashcard together with the question, so your
   answer is checked and explained instantly, without waiting for the model. A
@@ -86,8 +94,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Clikoda answers faster on pages of plain text.** The page image is sent to
   the model only when it helps: a scanned page, a figure, or formulas. A page of
   well-extracted text goes without it.
-- **Your data gets a new field** (the passage a flashcard comes from). As for
-  every format change, a copy of your data is made first, in `backups/`.
+- **Your data gets new fields** (the passage a flashcard comes from, the mode a
+  session was read in). As for every format change, a copy of your data is made
+  first, in `backups/`.
+- **"Discreet" says what it does**: Clikoda never speaks up unprompted, only
+  when you ask.
 
 ### Fixed
 

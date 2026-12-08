@@ -67,6 +67,7 @@ class AssistantInterventionPolicy:
         request_decision: Callable[[dict, Callable[[dict | None], None]], None],
         on_intervention: Callable[[dict], None],
         get_due_flashcard: Callable[[], dict | None] | None = None,
+        get_spontaneous: Callable[[], bool] | None = None,
     ):
         self._memory = memory
         self._get_mode = get_mode
@@ -76,6 +77,9 @@ class AssistantInterventionPolicy:
         self._request_decision = request_decision
         self._on_intervention = on_intervention
         self._get_due_flashcard = get_due_flashcard
+        # Le mode de lecture permet-il que Clikoda parle d'elle-même ? (lot D :
+        # pas en Lecture). Absent : oui, comme avant les modes.
+        self._get_spontaneous = get_spontaneous
 
         self._busy = False
         self._paused = False
@@ -159,6 +163,8 @@ class AssistantInterventionPolicy:
     def tick(self) -> None:
         mode = self._get_mode()
         if mode == "discret" or self._busy or self._paused or self._pending:
+            return
+        if self._get_spontaneous is not None and not self._get_spontaneous():
             return
         if llm_models.economy():
             # Mode économe : Clikoda ne parle que quand on lui parle. Une

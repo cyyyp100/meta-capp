@@ -18,6 +18,8 @@ import {
 } from "../features/reader/annotations/NotebookDrawer";
 import { labelColor, labelName } from "../features/reader/annotations/palette";
 import { SelectionCardsDialog, type SelectionForCards } from "../features/reader/annotations/SelectionCardsDialog";
+import { ReadingModeSelector } from "../features/readingModes/ReadingModeSelector";
+import { FULL_MODE, READING_MODES_KEY, useCurrentReadingMode } from "../features/readingModes/useReadingModes";
 import { loadToolPrefs, saveToolPrefs, SelectionToolbar } from "../features/reader/annotations/SelectionToolbar";
 import { useAnnotations } from "../features/reader/annotations/useAnnotations";
 import { ClikodaPanel, type QaMask } from "../features/reader/ClikodaPanel";
@@ -176,6 +178,9 @@ export function Reader() {
   const [exit, setExit] = useState<{ sessionId: number; metrics: SessionMetrics | null } | null>(null);
   const [showPostExitRest, setShowPostExitRest] = useState(false);
   const [entered, setEntered] = useState(false);
+  // Mode de lecture (lot D) : ce que vit la séance, lu par drapeaux. La visite
+  // guidée garde le rituel complet, qu'elle explique pas à pas.
+  const readingMode = useCurrentReadingMode();
   // Le rythme de la révision éclair, remis à Clikoda à l'entrée en lecture.
   const [warmup, setWarmup] = useState<WarmUpTiming[]>([]);
   // 0 = pas encore monté ; la vraie valeur est posée par l'effet de démarrage de session.
@@ -468,6 +473,7 @@ export function Reader() {
   // les deux effets qu'elle gardait : ouverture d'une vraie session et d'un
   // WebSocket — sur un document qui vient d'être supprimé.
   const [demo] = useState(() => useTour.getState().demoDocId === id);
+  const modeFlags = demo ? FULL_MODE : readingMode.flags;
   const setTourControls = useTour((s) => s.setControls);
   // Chapitre lecture de la visite : la vue ne bouge plus. Défilement, molette et
   // glissé horizontal sont neutralisés — la découpe du voile est calculée à
@@ -1193,20 +1199,31 @@ export function Reader() {
     if (!Number.isFinite(id) || demo) return;
     startTimeRef.current = Date.now();
     let cancelled = false;
-    api
-      .startSession(id)
-      .then((r) => {
+    // Le mode de lecture est lu avec l'ouverture de la séance (le serveur l'y
+    // note au même moment) : un mode sans sas d'entrée (Lecture) entre
+    // directement en lecture.
+    Promise.all([
+      api.startSession(id),
+      queryClient.fetchQuery({ queryKey: READING_MODES_KEY, queryFn: api.readingModes }).catch(() => null),
+    ])
+      .then(([r, modes]) => {
         // Parti avant la réponse : la session n'a pas eu lieu, on l'efface.
         if (leftRef.current) {
           api.abandonSession(r.session_id).catch(() => {});
           return;
         }
-        if (!cancelled) setSessionId(r.session_id);
+        if (cancelled) return;
+        setSessionId(r.session_id);
+        if (modes && !(modes.modes[modes.current] ?? FULL_MODE).entry_sas) {
+          setWarmup([]);
+          setEntered(true);
+        }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, demo]);
 
   // Charge les mots (calque de texte) de la page dominante et de ses voisines,
@@ -1652,6 +1669,18 @@ export function Reader() {
     const pausedMs = pausedMsRef.current + (pause ? now - pause.startedAt : 0);
     const duration = Math.max(0, Math.round((now - startTimeRef.current - pausedMs) / 1000));
     setPause(null);
+    if (!modeFlags.exit_sas) {
+      // Mode sans sas de sortie (Lecture) : la séance se clôt et se finalise
+      // sans réflexion ni bilan — elle compte dans le temps de lecture, la
+      // série et « Ma progression », à son poids.
+      api
+        .endSession(sessionId, duration)
+        .then(() => api.finalizeSession(sessionId, [], []))
+        .then(() => toast.success(t("reader.session_saved")))
+        .catch(() => toast.error(t("reader.session_save_error")))
+        .finally(() => navigate("/"));
+      return;
+    }
     setExit({ sessionId, metrics: null });
     api
       .endSession(sessionId, duration)
@@ -1854,6 +1883,7 @@ export function Reader() {
             </ToolbarIconButton>
           </>
         )}
+        {demo ? null : <ReadingModeSelector compact />}
         {findVisible ? (
           <FindBar
             query={find.query}
@@ -2015,7 +2045,7 @@ export function Reader() {
         onDockChange={setClikodaDock}
       />
 
-      {data && !entered && (
+      {data && !entered && (demo || readingMode.loaded) && modeFlags.entry_sas && (
         <EntrySas
           source={{ kind: "document", docId: id, page: openPage ?? 1 }}
           title={data.title}

@@ -1287,7 +1287,7 @@ if not getattr(sys, "frozen", False):
     if _db_override:
         DB_PATH = str(Path(_db_override).expanduser().resolve())
 
-DB_SCHEMA_VERSION = 48
+DB_SCHEMA_VERSION = 49
 # Copies de la base prises avant chaque montée de version (db/backups.py), dans
 # `backups/` à côté de la base. Les plus récentes sont gardées, les autres
 # effacées : chacune est un double complet des données de l'élève.
@@ -1305,6 +1305,54 @@ LOG_BACKUP_COUNT = 5
 # (tests/services/test_intervention.py).
 ASSISTANT_MODES = ("discret", "normal", "coach")
 ASSISTANT_DEFAULT_MODE = "normal"
+
+
+# ── Modes de lecture (lot D) : SOURCE DE VÉRITÉ UNIQUE ───────────────────────
+# Le mode se règle une fois pour toute l'appli (préférence `reading_mode`, dans
+# l'en-tête de la bibliothèque ; le badge du lecteur change le même réglage).
+# Chaque mode dit ce que vit la séance ; le code lit ces drapeaux, jamais le nom
+# du mode (`services/reading_modes`, servis au frontend par /api/reading-modes).
+@dataclass(frozen=True)
+class ReadingMode:
+    key: str
+    # Sas d'entrée (révision éclair, accroche) et sas de sortie (réflexion,
+    # bilan, repos qui suit).
+    entry_sas: bool
+    exit_sas: bool
+    # Clikoda pose des questions (« Quiz-moi » compris), et en pose d'elle-même
+    # (politique d'intervention, questions bloquantes comprises).
+    questions: bool
+    spontaneous: bool
+    # Cartes créées d'office après une bonne réponse.
+    auto_flashcards: bool
+    # Poids de la séance sur le profil long terme (un quiz pèse 0,5 :
+    # PROFILE_SESSION_KIND_WEIGHT), et si elle compte dans `sessions_count`,
+    # qui fait baisser l'α des séances suivantes : une séance qui mesure peu ne
+    # doit pas ralentir ce qu'apprennent les autres.
+    profile_weight: float
+    counts_as_session: bool
+    # Sous-modes de Clikoda permis (ASSISTANT_MODES) ; vide : pas de sélecteur.
+    submodes: tuple[str, ...]
+
+
+READING_MODES: dict[str, ReadingMode] = {
+    # Lecture : ni sas, ni question, ni flashcard automatique. Clikoda répond si
+    # on lui demande ; la flashcard depuis une sélection reste là. La séance
+    # compte dans le temps de lecture, la série de jours et « Ma progression ».
+    "lecture": ReadingMode(
+        "lecture", entry_sas=False, exit_sas=False, questions=False, spontaneous=False,
+        auto_flashcards=False, profile_weight=0.25, counts_as_session=False, submodes=(),
+    ),
+    # Étude : le comportement d'avant les modes.
+    "etude": ReadingMode(
+        "etude", entry_sas=True, exit_sas=True, questions=True, spontaneous=True,
+        auto_flashcards=True, profile_weight=1.0, counts_as_session=True, submodes=ASSISTANT_MODES,
+    ),
+}
+READING_MODE_DEFAULT = "etude"
+# Les modes proposés à l'élève. L'Intensif n'y entre qu'au lot G (étape G9) :
+# tant qu'il n'est pas livré, on ne promet rien.
+READING_MODES_VISIBLE: tuple[str, ...] = ("lecture", "etude")
 # Cadence relevée de deux minutes (retour terrain : les questions arrivaient
 # trop serrées, même en coach) — le cooldown global est le temps minimal entre
 # deux interventions, quelle que soit la page.
@@ -1531,6 +1579,8 @@ WARMUP_MAX_ATTENTION_COST = 5.0
 # lecture et une séance de langue font apprendre, un quiz vérifie ce qui a été
 # appris — il pèse moins. Valeurs dans [0, 1]. Lu par
 # `services/session.nudge_metacog_profile`, l'unique finalisation.
+# Une lecture pèse selon son mode (READING_MODES, `profile_weight`) : la valeur
+# « reading » ici n'est que celle d'une séance sans mode connu.
 PROFILE_SESSION_KIND_WEIGHT: dict[str, float] = {"reading": 1.0, "lang": 1.0, "quiz": 0.5}
 
 # ── Séances de pratique : le quiz et les langues font bouger les jauges ──────
