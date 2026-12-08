@@ -434,3 +434,20 @@ def test_reopening_a_running_instance_enables_nothing(monkeypatch):
     monkeypatch.setattr(lifecycle, "enable_browser_mode", lambda stop: pytest.fail("rien à activer ici"))
     monkeypatch.setattr("webbrowser.open", lambda url, *a, **k: True)
     shell._run_in_browser("http://127.0.0.1:8756/?lt=abc", "test", None, lambda: None)
+
+
+def test_file_open_follows_the_one_rule_of_what_the_app_opens(monkeypatch, tmp_path):
+    """Fichier ▸ Ouvrir et la ligne de commande suivent `code_reader.is_openable`,
+    la règle de l'import, de l'envoi et de la restauration, au lieu de leur
+    propre copie (relecture des invariants de B3)."""
+    from services import code_reader, orchestrator
+
+    imported: list[tuple[str, str]] = []
+    monkeypatch.setattr(orchestrator, "import_pdf", lambda path: imported.append(("pdf", path)) or {"id": 1})
+    monkeypatch.setattr(orchestrator, "import_code", lambda path: imported.append(("code", path)) or {"id": 2})
+    monkeypatch.setattr(code_reader, "is_openable", lambda path: path.endswith(".pdf"))
+    pdf, script = str(tmp_path / "cours.pdf"), str(tmp_path / "exercice.py")
+
+    assert shell._open_document(script) is None
+    assert shell._open_document(pdf) == 1
+    assert imported == [("pdf", pdf)]

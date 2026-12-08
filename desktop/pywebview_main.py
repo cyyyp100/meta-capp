@@ -359,14 +359,11 @@ def _open_document(path: str) -> int | None:
     from services import code_reader
     from services.orchestrator import import_code, import_pdf
 
+    if not code_reader.is_openable(path):
+        logger.error("Format non pris en charge : %s", path)
+        return None
     try:
-        if path.lower().endswith(".pdf"):
-            doc = import_pdf(path)
-        elif code_reader.is_code_file(path):
-            doc = import_code(path)
-        else:
-            logger.error("Format non pris en charge : %s", path)
-            return None
+        doc = import_pdf(path) if path.lower().endswith(".pdf") else import_code(path)
         return int(doc.get("id")) if doc else None
     except Exception:
         logger.exception("Import impossible : %s", path)

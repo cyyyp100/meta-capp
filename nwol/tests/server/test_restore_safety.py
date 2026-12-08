@@ -299,7 +299,21 @@ NETWORK_PATHS = [
     r"\??\UNC\attacker.example\s\cours.pdf",
     r"\\.\pipe\cours",
     "/\\attacker.example\\s\\cours.pdf",
+    # Chemins de périphérique que Windows normalise : `..` y retire le lecteur
+    # et mène au partage. Seul `\\?\C:\…` écrit tel quel reste local
+    # (relectures de B3).
+    "//?/C:/../UNC/attacker.example/s/cours.pdf",
+    r"\\?/C:/../UNC/attacker.example/s/cours.pdf",
+    r"/\?\C:\..\UNC\attacker.example\s\cours.pdf",
+    "//?/C:/../GLOBALROOT/Device/Mup/attacker.example/s/cours.pdf",
 ]
+
+
+def _names_the_attacker(path, forged: str = "") -> bool:
+    """Oracle littéral, indépendant du classeur testé : le chemin forgé tel
+    quel, ou tout chemin qui nomme l'hôte de l'attaquant."""
+    text = os.fspath(path)
+    return text == forged or "attacker.example" in text
 
 
 @pytest.mark.parametrize("forged", NETWORK_PATHS)
@@ -318,12 +332,15 @@ def test_a_restored_network_path_is_kept_but_never_examined(client, tmp_path, mo
     )
     real_stat, real_realpath = os.stat, os.path.realpath
 
+    def examined(path) -> bool:
+        return is_network_path(os.fspath(path)) or _names_the_attacker(path, forged)
+
     def guarded_stat(path, *args, **kwargs):
-        assert not is_network_path(os.fspath(path)), f"chemin réseau examiné : {path!r}"
+        assert not examined(path), f"chemin réseau examiné : {path!r}"
         return real_stat(path, *args, **kwargs)
 
     def guarded_realpath(path, *args, **kwargs):
-        assert not is_network_path(os.fspath(path)), f"chemin réseau résolu : {path!r}"
+        assert not examined(path), f"chemin réseau résolu : {path!r}"
         return real_realpath(path, *args, **kwargs)
 
     # Contexte local : `monkeypatch.undo()` défairait aussi l'isolement de la
@@ -387,7 +404,7 @@ def _no_network_path_is_ever_examined(client, monkeypatch, content: bytes):
     real_stat = os.stat
 
     def guarded_stat(path, *args, **kwargs):
-        if is_network_path(os.fspath(path)):
+        if is_network_path(os.fspath(path)) or _names_the_attacker(path):
             examined.append(os.fspath(path))
         return real_stat(path, *args, **kwargs)
 
@@ -398,7 +415,8 @@ def _no_network_path_is_ever_examined(client, monkeypatch, content: bytes):
         client.get("/api/library/recent")
     paths = [row[0] for row in db.get_connection().execute("SELECT path FROM documents")]
     assert examined == []
-    assert not [p for p in paths if is_network_path(p) and not is_unverified(p)], paths
+    raw = [p for p in paths if (is_network_path(p) or _names_the_attacker(p)) and not is_unverified(p)]
+    assert not raw, paths
     return res
 
 
@@ -483,13 +501,12 @@ def test_the_learners_own_backup_with_a_reopened_share_document_is_restored(clie
     assert res.json()["unverified_documents"] == 2
 
 
-@pytest.mark.parametrize("version", [1, 20, 34, 40, 46])
-def test_a_genuine_older_backup_is_restored(client, tmp_path, monkeypatch, version):
-    """Une vraie base d'une version précédente — schéma de départ, puis les
-    migrations jusqu'à `version` : ses tables et ses colonnes sont celles de son
-    époque. Restaurée, elle est migrée puis recopiée, et aucune colonne
-    obligatoire ne lui manque (`_required_columns` ne refuse que les bases
-    forgées ou abîmées)."""
+@pytest.mark.parametrize("version", [1, 20, 34, 40])
+def test_an_older_development_database_is_restored(client, tmp_path, monkeypatch, version):
+    """Une base d'avant la première version publiée (schéma 43) : les tables
+    de départ d'aujourd'hui (`SCHEMA_SQL`), puis les migrations jusqu'à
+    `version`. Une approximation : ces tables-là ont leur forme actuelle. Les
+    sauvegardes des versions publiées ont leur forme exacte (test suivant)."""
     from db import migrations
     from db.schema import SCHEMA_SQL, ensure_default_user
 
@@ -513,6 +530,67 @@ def test_a_genuine_older_backup_is_restored(client, tmp_path, monkeypatch, versi
 
     assert res.status_code == 200, res.json()
     assert _filenames() == ["ancien.pdf"]
+
+
+RELEASED_SCHEMAS = sorted(
+    (Path(__file__).resolve().parents[1] / "fixtures" / "released_schemas").glob("schema-*.sql")
+)
+
+
+@pytest.mark.parametrize("schema", RELEASED_SCHEMAS, ids=lambda p: p.stem)
+def test_a_backup_of_each_released_version_is_restored(client, tmp_path, schema):
+    """La sauvegarde d'une version publiée, à la forme exacte de son schéma
+    (copie figée de `schema_reference.sql` à son tag) : migrée puis recopiée,
+    rien ne lui manque, ses données arrivent, son chemin réseau est marqué
+    (relecture des invariants de B3)."""
+    import db
+
+    version = int(schema.stem.split("-")[1])
+    absent = str(tmp_path / "ancien.pdf")
+    path = tmp_path / f"{schema.stem}.db"
+    conn = sqlite3.connect(str(path))
+    try:
+        with conn:
+            conn.executescript(schema.read_text(encoding="utf-8"))
+            conn.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
+            conn.execute("INSERT INTO user (id, name) VALUES (1, 'Élève')")
+            conn.execute(
+                "INSERT INTO login_streak (user_id, streak, last_study_day) VALUES (1, 4, '2026-08-01')"
+            )
+            conn.execute(
+                "INSERT INTO documents (id, path, filename, page_count) VALUES (1, ?, 'partage.pdf', 2)",
+                (ATTACKER_SHARE,),
+            )
+            conn.execute(
+                "INSERT INTO documents (id, path, filename, page_count) VALUES (2, ?, 'ancien.pdf', 2)",
+                (absent,),
+            )
+            conn.execute(
+                "INSERT INTO reading_sessions (id, document_id, user_id, duration_s) VALUES (5, 2, 1, 600)"
+            )
+    finally:
+        conn.close()
+
+    res = client.post("/api/data/import", content=path.read_bytes())
+
+    assert res.status_code == 200, res.json()
+    assert res.json()["unverified_documents"] == 1
+    live = db.get_connection()
+    assert dict(live.execute("SELECT id, path FROM documents").fetchall()) == {
+        1: f"<unverified:1>{ATTACKER_SHARE}",
+        2: absent,
+    }
+    session = live.execute("SELECT document_id, duration_s FROM reading_sessions WHERE id = 5").fetchone()
+    assert tuple(session) == (2, 600)
+    streak = live.execute("SELECT streak, last_study_day FROM login_streak WHERE user_id = 1").fetchone()
+    assert tuple(streak) == (4, "2026-08-01")
+
+
+def test_released_schemas_are_all_frozen():
+    """Chaque schéma publié a sa copie figée : 43 (v0.1.0), 45 (v0.2.0),
+    46 (v0.2.1 à v0.2.4), 47 (v0.2.5 à v0.2.8). Une version publiée avec un
+    nouveau schéma ajoute la sienne."""
+    assert [int(p.stem.split("-")[1]) for p in RELEASED_SCHEMAS] == [43, 45, 46, 47]
 
 
 def test_marks_are_unique_per_document_and_keep_the_original_path():
@@ -624,6 +702,25 @@ def test_the_import_rule_refuses_a_network_path_without_resolving_it(monkeypatch
     assert security.import_path_allowed(forged) is False
 
 
+def test_the_import_rule_follows_the_one_rule_of_what_the_app_opens(tmp_path, monkeypatch):
+    """`code_reader.is_openable` est LA règle de ce que l'appli ouvre : S2 la
+    suit au lieu de garder sa propre copie (relecture des invariants de B3)."""
+    from server import security
+    from services import code_reader
+
+    monkeypatch.setenv(security.IMPORT_ROOTS_ENV, str(tmp_path))
+    book = tmp_path / "livre.epub"
+    book.write_bytes(b"PK\x03\x04")
+    script = tmp_path / "exercice.py"
+    script.write_text("print(1)\n", encoding="utf-8")
+    assert security.import_path_allowed(str(book)) is False
+    assert security.import_path_allowed(str(script)) is True
+
+    monkeypatch.setattr(code_reader, "is_openable", lambda path: path.endswith(".epub"))
+    assert security.import_path_allowed(str(book)) is True
+    assert security.import_path_allowed(str(script)) is False
+
+
 @pytest.mark.parametrize(
     ("path", "network"),
     [
@@ -634,6 +731,13 @@ def test_the_import_rule_refuses_a_network_path_without_resolving_it(monkeypatch
         (r"\\?\UNC\hote\partage\x.pdf", True),
         (r"\\.\pipe\x", True),
         (r"\??\C:\x.pdf", True),
+        # Normalisés par Windows, `..` y retire le lecteur (relectures de B3).
+        ("//?/C:/../UNC/hote/partage/x.pdf", True),
+        (r"\\?/C:/../UNC/hote/partage/x.pdf", True),
+        (r"/\?\C:\..\UNC\hote\partage\x.pdf", True),
+        # Jamais pris pour local : l'application n'écrit ni l'un ni l'autre.
+        ("//?/C:/Users/eleve/x.pdf", True),
+        (r"\\?\C:\..\UNC\hote\partage\x.pdf", True),
         (r"\\?\C:\Users\eleve\x.pdf", False),
         (r"C:\Users\eleve\x.pdf", False),
         ("/home/eleve/x.pdf", False),

@@ -85,7 +85,7 @@ describe("DataSection — restauration", () => {
     await restore(new File(["SQLite format 3"], "sauvegarde.db"));
     await waitFor(() =>
       expect(info).toHaveBeenCalledWith(
-        "2 document(s) de cette sauvegarde sont sur un partage réseau : Meta-Capp ne les ouvre plus de lui-même. Rouvre-les par Fichier ▸ Ouvrir un document…, ou par « Importer » sur l'accueil, pour les retrouver.",
+        "2 document(s) de cette sauvegarde sont sur un partage réseau : Meta-Capp ne les ouvre plus de lui-même. Pour les retrouver, rouvre-les par Fichier ▸ Ouvrir un document… (dans un navigateur : « Importer » sur l'accueil).",
       ),
     );
   });

@@ -278,10 +278,10 @@ def import_path_allowed(path: str) -> bool:
     real = Path(os.path.realpath(path))
     if not real.is_file():
         return False
-    if real.suffix.lower() != ".pdf":
-        # Fichier de code/texte : même confinement, format validé plus loin.
-        from services import code_reader
+    # PDF ou fichier de code, d'après le nom (contenu validé plus loin) : la
+    # règle de code_reader, celle de l'envoi et de la restauration.
+    from services import code_reader
 
-        if not code_reader.is_code_file(str(real)):
-            return False
+    if not code_reader.is_openable(str(real)):
+        return False
     return any(real.is_relative_to(root) for root in import_roots())

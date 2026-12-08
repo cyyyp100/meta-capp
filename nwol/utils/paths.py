@@ -9,7 +9,13 @@ from __future__ import annotations
 import re
 
 # `\\?\C:\…` : un chemin local long, que `realpath` peut rendre sous Windows
-# au-delà de 260 caractères. C'est le seul préfixe `\\` qui reste sur la machine.
+# au-delà de 260 caractères. C'est le seul préfixe `\\` qui reste sur la machine,
+# et seulement écrit tel quel : Windows ne laisse sans normalisation QUE ce
+# préfixe exact, en barres inverses. `//?/C:/…`, `\\?/…` ou `/\?\…` sont des
+# chemins de périphérique qu'il normalise, avec le préfixe pour seule racine :
+# `..` y retire le lecteur, et `//?/C:/../UNC/hôte/…` mène au partage
+# (relectures de B3). Reconnu donc sur le texte d'origine, sans `/` ni
+# composant `.` ou `..`.
 _LOCAL_LONG_PATH = re.compile(r"\\\\\?\\[A-Za-z]:\\")
 _DRIVE_ABSOLUTE = re.compile(r"[A-Za-z]:[\\/]")
 
@@ -30,15 +36,21 @@ def _backslashed(path: str) -> str:
     return path.lstrip().replace("/", "\\")
 
 
+def _is_local_long_path(path: str) -> bool:
+    if not _LOCAL_LONG_PATH.match(path) or "/" in path:
+        return False
+    return not any(part in (".", "..") for part in path.split("\\")[3:])
+
+
 def is_network_path(path: object) -> bool:
     """Un chemin réseau ou de périphérique, quelle que soit son écriture :
     `\\\\hôte\\partage`, `//hôte/partage`, `\\\\?\\UNC\\…`, `\\\\.\\pipe\\…`,
-    `\\??\\…`. Vaut pour tous les systèmes."""
+    `\\??\\…`, `//?/C:/../UNC/…`. Vaut pour tous les systèmes."""
     if not isinstance(path, str):
         return False
-    head = _backslashed(path)
-    if _LOCAL_LONG_PATH.match(head):
+    if _is_local_long_path(path):
         return False
+    head = _backslashed(path)
     return head.startswith("\\\\") or head.startswith("\\??\\")
 
 
@@ -52,9 +64,7 @@ def is_absolute_anywhere(path: object) -> bool:
     rapport au dossier courant du serveur."""
     if not isinstance(path, str) or not path or "\x00" in path or is_network_path(path):
         return False
-    return path.startswith("/") or bool(
-        _DRIVE_ABSOLUTE.match(path) or _LOCAL_LONG_PATH.match(path.replace("/", "\\"))
-    )
+    return path.startswith("/") or bool(_DRIVE_ABSOLUTE.match(path)) or _is_local_long_path(path)
 
 
 def mark_unverified(path: str, doc_id: int) -> str:
