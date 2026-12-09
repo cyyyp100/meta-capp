@@ -40,6 +40,15 @@ import { MathText } from "../../components/MathText";
 import { FULL_MODE, useCurrentReadingMode } from "../readingModes/useReadingModes";
 import { ShareDialog } from "../share/ShareDialog";
 
+/** Ce que le serveur dit de l'Intensif après une réponse (lot G). */
+export interface IntensiveProgressEvent {
+  page: number;
+  rank: number;
+  status?: "valid" | "review";
+  attempts?: number;
+  can_skip?: boolean;
+}
+
 interface QaFeedback {
   verdict: string;
   feedback: string;
@@ -169,6 +178,8 @@ export function ClikodaPanel({
   onPauseRequest,
   onDemoReady,
   onDockChange,
+  onIntensiveReady,
+  onIntensiveProgress,
 }: {
   docId: number;
   currentPage: number;
@@ -231,6 +242,11 @@ export function ClikodaPanel({
    * flottant). Le lecteur centre ses bandeaux dans ce qui reste.
    */
   onDockChange?: (width: number) => void;
+  /** Intensif (lot G) : rend au lecteur de quoi demander la question d'une
+   *  unité et dire « Je bloque », tant que le socket est ouvert. */
+  onIntensiveReady?: (controls: { ask: (page: number, rank: number) => void; stuck: () => void } | null) => void;
+  /** Intensif : l'avancement renvoyé par le serveur (unité validée, essais). */
+  onIntensiveProgress?: (event: IntensiveProgressEvent) => void;
 }) {
   const t = useT();
   // Clikoda démarre fermé : l'utilisateur (ou une intervention) l'ouvre au besoin.
@@ -461,6 +477,7 @@ export function ClikodaPanel({
       if (evt.type === "error" && evt.cancelled) {
         // Une demande annulée n'est pas une panne : pas de « ⚠️ ».
         setBusy(false);
+        settleIntensive();
         if (!cancelledRef.current) setMessages((m) => [...m, { role: "system", text: evt.message || t("clikoda.cancelled") }]);
         cancelledRef.current = false;
         restoreGate();
@@ -475,6 +492,7 @@ export function ClikodaPanel({
         restoreGate();
       } else if (evt.type === "error") {
         setBusy(false);
+        settleIntensive();
         setMessages((m) => [...m, { role: "assistant", text: `⚠️ ${evt.message || "Erreur"}` }]);
         restoreGate();
       } else if (evt.type === "intervention") {
@@ -499,6 +517,7 @@ export function ClikodaPanel({
         setMessages((m) => [...m, { role: "system", text: evt.message }]);
       } else if (evt.type === "qa_question" || evt.type === "gated_question") {
         setBusy(false);
+        settleIntensive();
         const page = Number(evt.page) > 0 ? Number(evt.page) : pageRef.current;
         // La question précédente, si elle était encore en jeu, reste dans le
         // fil telle quelle ; la nouvelle s'écrit à la suite.
@@ -555,6 +574,10 @@ export function ClikodaPanel({
         // lecture seule, et la zone cadrée est rendue au lecteur. Une réponse
         // partielle ou fausse garde ses boutons : il y a encore une suite à choisir.
         if (reflective || evt.verdict === "correct") closeQa();
+      } else if (evt.type === "intensive_progress") {
+        // Intensif : l'unité est validée (ou « à revoir »), ou un essai de plus.
+        if (evt.status) intensiveUnitRef.current = null;
+        onIntensiveProgressRef.current?.(evt as IntensiveProgressEvent);
       } else if (evt.type === "question_flagged") {
         if (!evt.removed) return;
         const text = evt.flashcard_removed
@@ -714,6 +737,31 @@ export function ClikodaPanel({
     [t],
   );
 
+  // Intensif (lot G) : l'unité dont la question est en jeu — « Réessayer » la
+  // redemande — et le relais de l'avancement vers le lecteur.
+  const intensiveUnitRef = useRef<{ page: number; rank: number } | null>(null);
+  const onIntensiveProgressRef = useRef(onIntensiveProgress);
+  useEffect(() => {
+    onIntensiveProgressRef.current = onIntensiveProgress;
+  }, [onIntensiveProgress]);
+  /** La question de l'unité est arrivée, ou n'arrivera pas : le lecteur rend son bouton. */
+  function settleIntensive() {
+    const unit = intensiveUnitRef.current;
+    if (unit) onIntensiveProgressRef.current?.({ page: unit.page, rank: unit.rank });
+  }
+  function askIntensive(page: number, rank: number) {
+    intensiveUnitRef.current = { page, rank };
+    setOpen(true);
+    setBusy(true);
+    sendRaw({ type: "intensive_question", page, rank, session_id: sessionId ?? null });
+  }
+  useEffect(() => {
+    if (demo) return;
+    onIntensiveReady?.({ ask: askIntensive, stuck: () => sendRaw({ type: "intensive_stuck" }) });
+    return () => onIntensiveReady?.(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [demo, sessionId]);
+
   // La visite ne peut piloter le panneau que tant qu'il est monté.
   useEffect(() => {
     if (!demo) return;
@@ -854,6 +902,12 @@ export function ClikodaPanel({
     // le geste, on ne fait pas tourner l'évaluateur.
     if (demo) {
       playDemo("question");
+      return;
+    }
+    // Intensif : « Réessayer » redemande la question de l'unité en cours.
+    const unit = intensiveUnitRef.current;
+    if (unit) {
+      askIntensive(unit.page, unit.rank);
       return;
     }
     // « Nouvelle question » / « Réessayer » : la carte reste en jeu (boutons

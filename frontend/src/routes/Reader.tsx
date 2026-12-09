@@ -18,11 +18,12 @@ import {
 } from "../features/reader/annotations/NotebookDrawer";
 import { labelColor, labelName } from "../features/reader/annotations/palette";
 import { SelectionCardsDialog, type SelectionForCards } from "../features/reader/annotations/SelectionCardsDialog";
+import { IntensiveBar } from "../features/intensive/IntensiveBar";
 import { ReadingModeSelector } from "../features/readingModes/ReadingModeSelector";
 import { FULL_MODE, READING_MODES_KEY, useCurrentReadingMode } from "../features/readingModes/useReadingModes";
 import { loadToolPrefs, saveToolPrefs, SelectionToolbar } from "../features/reader/annotations/SelectionToolbar";
 import { useAnnotations } from "../features/reader/annotations/useAnnotations";
-import { ClikodaPanel, type QaMask } from "../features/reader/ClikodaPanel";
+import { ClikodaPanel, type IntensiveProgressEvent, type QaMask } from "../features/reader/ClikodaPanel";
 import { DEMO_METRICS, DEMO_REFLECTION_KEYS, type DemoBeat } from "../features/reader/demoScript";
 import { BlockPages } from "../features/reader/BlockPages";
 import { FindBar } from "../features/reader/find/FindBar";
@@ -269,13 +270,14 @@ export function Reader() {
   // (`onContextConsumed`) — la question suivante part sans eux.
   const [contextChips, setContextChips] = useState<{ id: number; page: number; text: string }[]>([]);
   // Question automatique bloquante : la lecture ne descend plus sous la page-contexte.
-  const [locked, setLocked] = useState(false);
-  const [lockedPage, setLockedPage] = useState(1);
+  // (Le verrou effectif, `locked`, y ajoute celui de l'Intensif : voir plus bas.)
+  const [questionLocked, setLocked] = useState(false);
+  const [questionLockedPage, setLockedPage] = useState(1);
   // Zone précise visée par la question en cours (boîte en points PDF) : on la
   // cadre ENTIÈRE à l'écran et on l'encadre d'un liseré, jusqu'à ce que la
   // carte se referme. Elle vient d'une citation retrouvée sur la page
   // (même chemin que le masque et les surlignages : api.searchPage).
-  const [zone, setZone] = useState<{ page: number; rect: number[] } | null>(null);
+  const [questionZone, setZone] = useState<{ page: number; rect: number[] } | null>(null);
   // Plancher de la question bloquante : le scrollTop qui cadre sa zone (à
   // défaut, le haut de la page bloquée). Au-dessus, on peut remonter relire ;
   // en dessous, on ne descend pas. null hors verrou.
@@ -474,6 +476,74 @@ export function Reader() {
   // WebSocket — sur un document qui vient d'être supprimé.
   const [demo] = useState(() => useTour.getState().demoDocId === id);
   const modeFlags = demo ? FULL_MODE : readingMode.flags;
+
+  // ── Mode Intensif (lot G) ──────────────────────────────────────────────
+  // L'état vient du serveur (services/intensive.py) : unité en cours, page
+  // débloquée, progression. Le lecteur cadre l'unité, verrouille la suite et la
+  // voile ; Clikoda pose la question de l'unité quand l'élève l'a lue.
+  const intensiveOn = !demo && Boolean(modeFlags.intensive) && entered && !isCode;
+  const intensiveQuery = useQuery({
+    queryKey: ["intensive", id],
+    queryFn: () => api.intensiveState(id),
+    enabled: intensiveOn,
+  });
+  const intensiveState = intensiveOn ? intensiveQuery.data : undefined;
+  const intensiveCurrent = intensiveState?.current ?? null;
+  const intensiveUnits = useQuery({
+    queryKey: ["intensive-units", id, intensiveCurrent?.page ?? 0],
+    queryFn: () => api.intensiveUnits(id, intensiveCurrent?.page ?? 1),
+    enabled: intensiveOn && intensiveCurrent != null,
+  });
+  const currentUnit = intensiveUnits.data?.units.find((u) => u.rank === intensiveCurrent?.rank) ?? null;
+  // Le verrou du lecteur : celui d'une question bloquante, ou celui de
+  // l'Intensif — l'unité en cours est cadrée et fait plancher, la suite est
+  // voilée. Dérivé de l'état du serveur, jamais recopié dans celui des questions.
+  const unitZone = useMemo(
+    () => (intensiveOn && intensiveCurrent && currentUnit ? { page: intensiveCurrent.page, rect: currentUnit.rect } : null),
+    [intensiveOn, intensiveCurrent, currentUnit],
+  );
+  const locked = questionLocked || unitZone !== null;
+  const lockedPage = unitZone ? unitZone.page : questionLockedPage;
+  const zone = unitZone ?? questionZone;
+  const [intensiveControls, setIntensiveControls] = useState<{ ask: (page: number, rank: number) => void; stuck: () => void } | null>(null);
+  const handleIntensiveReady = useCallback(
+    (controls: { ask: (page: number, rank: number) => void; stuck: () => void } | null) => setIntensiveControls(() => controls),
+    [],
+  );
+  const [canSkip, setCanSkip] = useState(false);
+  const [intensiveBusy, setIntensiveBusy] = useState(false);
+  const handleIntensiveProgress = useCallback(
+    (event: IntensiveProgressEvent) => {
+      // Tout événement rend le bouton « J'ai lu ce passage » : la question est
+      // arrivée, a échoué, ou la réponse est corrigée.
+      setIntensiveBusy(false);
+      if (event.status) {
+        setCanSkip(false);
+        toast.success(t(event.status === "review" ? "intensive.review" : "intensive.validated"));
+        void queryClient.invalidateQueries({ queryKey: ["intensive", id] });
+        void queryClient.invalidateQueries({ queryKey: ["intensive-units", id] });
+      } else if (event.can_skip !== undefined) {
+        setCanSkip(event.can_skip);
+      }
+    },
+    [id, queryClient, t],
+  );
+  /** Le voile de l'Intensif sur la page `n` : ce qui suit l'unité en cours. Un
+   *  même tableau par page tant que l'unité ne change pas (PdfPage est mémoïsé). */
+  const pageSizes = data?.page_sizes_pts;
+  const intensiveVeil = useMemo(() => {
+    const cache = new Map<number, number[]>();
+    return (n: number): number[] | null => {
+      if (!unitZone || n < unitZone.page) return null;
+      let veil = cache.get(n);
+      if (!veil) {
+        const [w, h] = (pageSizes ?? [])[n - 1] ?? [595, 842];
+        veil = n === unitZone.page ? [0, Math.min(h, unitZone.rect[3] + 3), w, h] : [0, 0, w, h];
+        cache.set(n, veil);
+      }
+      return veil;
+    };
+  }, [unitZone, pageSizes]);
   const setTourControls = useTour((s) => s.setControls);
   // Chapitre lecture de la visite : la vue ne bouge plus. Défilement, molette et
   // glissé horizontal sont neutralisés — la découpe du voile est calculée à
@@ -1830,6 +1900,7 @@ export function Reader() {
                   highlights={highlightsByPage[n]}
                   zoneRect={zone && zone.page === n ? zone.rect : null}
                   mask={maskByPage[n]}
+                  veil={intensiveVeil(n)}
                   words={wordsByPage[n]}
                   saved={savedByPage[n] ?? NO_SAVED}
                   findHits={findVisible ? findHitsByPage[n] ?? NO_HITS : NO_HITS}
@@ -1953,6 +2024,32 @@ export function Reader() {
           Motion réécrit `transform` dès qu'il anime `y` : un centrage en
           `translateX(-50%)` inline disparaissait. La barre se centre par la
           valeur `x` de Motion, les bandeaux par un conteneur flex. */}
+      {intensiveState ? (
+        <div style={{ ...topNoticeArea, top: 60 }}>
+          <IntensiveBar
+            state={intensiveState}
+            chapters={(data?.chapters ?? []).map((c) => ({ title: String(c.title), page_start: Number(c.page_start) || 1 }))}
+            canSkip={canSkip}
+            busy={intensiveBusy}
+            onAsk={() => {
+              if (!intensiveCurrent || !intensiveControls) return;
+              setIntensiveBusy(true);
+              intensiveControls.ask(intensiveCurrent.page, intensiveCurrent.rank);
+            }}
+            onSkip={() => intensiveControls?.stuck()}
+            onStartAt={(page) => {
+              api
+                .intensiveStart(id, page)
+                .then((next) => {
+                  setCanSkip(false);
+                  queryClient.setQueryData(["intensive", id], next);
+                  void queryClient.invalidateQueries({ queryKey: ["intensive-units", id] });
+                })
+                .catch(() => toast.error(t("intensive.start_error")));
+            }}
+          />
+        </div>
+      ) : null}
       <SelectionCardsDialog selection={cardsSelection} onClose={() => setCardsSelection(null)} />
       <AnimatePresence>
         {selection && (
@@ -2002,7 +2099,7 @@ export function Reader() {
           sous Clikoda. */}
       <div style={topNoticeArea}>
         <AnimatePresence>
-          {locked && (
+          {questionLocked && (
             <motion.div
               data-testid="gated-banner"
               initial={reduceMotion ? false : { opacity: 0, y: -8 }}
@@ -2042,6 +2139,8 @@ export function Reader() {
         paused={pause}
         onPauseRequest={(minutes) => startPause("suggested", minutes)}
         onDemoReady={handleDemoReady}
+        onIntensiveReady={handleIntensiveReady}
+        onIntensiveProgress={handleIntensiveProgress}
         onDockChange={setClikodaDock}
       />
 

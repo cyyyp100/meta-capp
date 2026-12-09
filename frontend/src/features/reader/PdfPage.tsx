@@ -85,6 +85,9 @@ interface Props {
   zoneRect: number[] | null;
   /** Cache du rappel libre, si le passage est sur cette page. */
   mask?: number[][];
+  /** Intensif (lot G) : le voile sur ce qui suit l'unité en cours, en points
+   *  PDF ([x0, y0, x1, y1]) — on ne lit pas plus loin avant de l'avoir validée. */
+  veil?: number[] | null;
   /** Mots du calque de texte (chargés autour de la page dominante). */
   words?: PageWord[];
   saved: SavedPageHighlight[];
@@ -134,6 +137,7 @@ export const PdfPage = memo(function PdfPage({
   highlights,
   zoneRect,
   mask,
+  veil,
   words,
   saved,
   findHits = NO_HITS,
@@ -171,10 +175,11 @@ export const PdfPage = memo(function PdfPage({
   }
   // Le cache d'un rappel libre retire ses mots du calque de texte : le passage
   // ne se sélectionne ni ne se copie dessous. Le reste de la page, si.
-  const hidden = useMemo(
-    () => mask?.map((r) => [r[0] - MASK_PAD_PTS, r[1] - MASK_PAD_PTS, r[2] + MASK_PAD_PTS, r[3] + MASK_PAD_PTS]),
-    [mask],
-  );
+  const hidden = useMemo(() => {
+    const masked = mask?.map((r) => [r[0] - MASK_PAD_PTS, r[1] - MASK_PAD_PTS, r[2] + MASK_PAD_PTS, r[3] + MASK_PAD_PTS]) ?? [];
+    // Le voile de l'Intensif retire aussi ses mots du calque : on ne les sélectionne pas.
+    return veil ? [...masked, veil] : masked.length ? masked : undefined;
+  }, [mask, veil]);
   const src = pageImageUrl(docId, page, renderZoom, contentHash);
   // L'image affichée reste celle qu'on a tant que la nouvelle résolution n'est
   // pas chargée ET décodée : changer `src` directement vidait la page le temps
@@ -435,6 +440,27 @@ export const PdfPage = memo(function PdfPage({
               rx={3}
             />
           ))}
+        </svg>
+      ) : null}
+      {/* Intensif : le voile sur la suite de la page, placé comme les
+          surlignages (points PDF). Il laisse voir qu'il y a une suite, sans la
+          donner à lire. */}
+      {veil ? (
+        <svg
+          viewBox={`0 0 ${w} ${h}`}
+          preserveAspectRatio="none"
+          data-testid="intensive-veil"
+          aria-label={t("intensive.veil")}
+          style={{ position: "absolute", inset: 0, width: "100%", height: "100%", zIndex: 6, pointerEvents: "none" }}
+        >
+          <rect
+            x={veil[0]}
+            y={veil[1]}
+            width={Math.max(0, veil[2] - veil[0])}
+            height={Math.max(0, veil[3] - veil[1])}
+            fill="var(--surface)"
+            fillOpacity={0.94}
+          />
         </svg>
       ) : null}
       {/* Calque de texte transparent : sélection native par-dessus l'image.

@@ -240,6 +240,11 @@ export const api = {
       cards,
       proposed,
     }),
+  // Mode Intensif (lot G) : où en est-on, les unités d'une page, le départ.
+  intensiveState: (docId: number) => getJSON<IntensiveState>(`/api/intensive/${docId}`),
+  intensiveUnits: (docId: number, page: number) =>
+    getJSON<{ units: IntensiveUnit[] }>(`/api/intensive/${docId}/page/${page}/units`),
+  intensiveStart: (docId: number, page: number) => postJSON<IntensiveState>(`/api/intensive/${docId}/start`, { page }),
   // Partage local (D6) : la carte est dessinée par le serveur local, copiée ou
   // enregistrée dans Téléchargements/Meta-Capp. Rien ne part ailleurs.
   shareRender: (kind: ShareKind, payload: SharePayload) =>
@@ -632,6 +637,21 @@ export type PreferenceKey =
   | "assistant_submode";
 export type Preferences = Record<PreferenceKey, string>;
 
+/** Le mode Intensif (lot G) : l'unité courante, la page débloquée, la progression. */
+export interface IntensiveState {
+  current: { page: number; rank: number; units: number } | null;
+  unlocked_until: number;
+  start_page: number;
+  pages_validated: number;
+  page_count: number;
+  review: { page: number; rank: number }[];
+}
+export interface IntensiveUnit {
+  rank: number;
+  rect: number[];
+  status: "valid" | "review" | null;
+}
+
 /** Ce que l'on partage (D6) : les champs d'une carte, ou l'id d'une flashcard. */
 export type ShareKind = "quiz" | "lang_error" | "exchange" | "flashcard";
 export interface SharePayload {
@@ -654,6 +674,8 @@ export interface ReadingModeFlags {
   spontaneous: boolean;
   auto_flashcards: boolean;
   submodes: string[];
+  /** Intensif : la compréhension se valide unité par unité (lot G). */
+  intensive?: boolean;
 }
 
 export interface ReadingModesPayload {
