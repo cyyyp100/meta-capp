@@ -1500,6 +1500,16 @@ PAGE_IMAGE_MIN_PATHS = 20
 PAGE_IMAGE_MATH_CHAR_RATIO = 0.02
 PAGE_IMAGE_MATH_FONT_SHARE = 0.08
 
+# ── Mode Intensif (lot G) ────────────────────────────────────────────────────
+# Les unités de lecture d'une page (pdf_viewer/units.py) : un paragraphe, à
+# défaut un tiers de page. Une unité plus courte que INTENSIVE_UNIT_MIN_CHARS
+# rejoint sa voisine ; une page en a au plus INTENSIVE_UNITS_PER_PAGE_MAX ; un
+# bloc sans paragraphe repéré au-delà de INTENSIVE_UNIT_MAX_CHARS est coupé en
+# tiers. Réglé au banc de G1 (architecture/bancs/39-unites-de-lecture/).
+INTENSIVE_UNIT_MIN_CHARS = 160
+INTENSIVE_UNIT_MAX_CHARS = 1800
+INTENSIVE_UNITS_PER_PAGE_MAX = 6
+
 # ── Partage local (lot D, D6) ────────────────────────────────────────────────
 # Une carte dessinée sur la machine (services/share.py), copiée ou enregistrée
 # dans Téléchargements/Meta-Capp, jamais envoyée nulle part. Les six règles du

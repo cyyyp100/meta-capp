@@ -387,6 +387,18 @@ class PdfDocument:
             logger.debug("words page %s: %s", page_number, exc)
             return []
 
+    def reading_units(self, page_number: int) -> list[dict]:
+        """Les unités de lecture de la page (mode Intensif, lot G) :
+        `[{rank, rect, text}]`, rect en points PDF (origine en haut à gauche).
+        Une page sans texte (scan) n'en a aucune. Voir `pdf_viewer/units.py`."""
+        from pdf_viewer.units import segment_units
+
+        words = self.words(page_number)
+        if not words:
+            return []
+        width, height = self._require_open().get_page_size(page_number - 1)
+        return [unit.as_dict() for unit in segment_units(words, float(width), float(height))]
+
     def line_sizes(self, page_number: int) -> list[tuple[str, float]]:
         """Renvoie [(texte_de_ligne, taille_police_max)] pour une page.
 
