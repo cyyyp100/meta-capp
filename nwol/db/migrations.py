@@ -267,6 +267,11 @@ def run_migrations(conn) -> None:
         _set_version(conn, 50)
         current = 50
 
+    if current < 51 <= TARGET_SCHEMA_VERSION:
+        _migrate_to_v51(conn)
+        _set_version(conn, 51)
+        current = 51
+
     if current < TARGET_SCHEMA_VERSION:
         _set_version(conn, TARGET_SCHEMA_VERSION)
 
@@ -2244,6 +2249,109 @@ def _migrate_to_v50(conn) -> None:
                )"""
         )
     logger.info("Migration SQLite v50 terminée")
+
+
+def _migrate_to_v51(conn) -> None:
+    """Les erreurs de langue deviennent des exercices (lot G, G7).
+
+    Une erreur relevée par la correction d'une expression écrite ne vivait que
+    dans sa correction (`lang_writings.feedback_json`) : rien ne la faisait
+    retravailler. Deux tables :
+
+    * `lang_error_items` — l'erreur et son détail (passage fautif, correction,
+      explication, phrase, type, source) avec ses compteurs de quiz ; la même
+      erreur (même passage, même correction) revue gagne une occurrence. Part
+      avec son profil de langue (ON DELETE CASCADE) ;
+    * `lang_quiz_items` — les questions de langue de la page Quiz, à identifiant
+      STABLE par source (`source_ref` : une erreur, une case de leçon, un
+      exemple, un mot) : la même garde son id d'une séance à l'autre, ce qui
+      fait tourner le stock (`quiz_exposures`) et laisse la copie du serveur
+      faire foi à la correction.
+
+    Les erreurs des expressions écrites déjà corrigées sont reprises, avec la
+    règle des nouvelles (core/lang_errors.clean_error : passage et correction
+    bornés, phrase et explication coupées) ; un `feedback_json` illisible est
+    passé.
+
+    Rejouable : `CREATE … IF NOT EXISTS`, et la reprise insère `OR IGNORE` —
+    une erreur déjà là ne gagne pas d'occurrence au second passage."""
+    import json
+
+    from core.lang_errors import clean_error
+
+    logger.info("Migration SQLite v51 démarrée")
+    with conn:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS lang_error_items (
+                   id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id   INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
+                   language     TEXT NOT NULL,
+                   original     TEXT NOT NULL,
+                   correction   TEXT NOT NULL,
+                   explanation  TEXT NOT NULL DEFAULT '',
+                   sentence     TEXT NOT NULL DEFAULT '',
+                   error_type   TEXT NOT NULL DEFAULT '',
+                   source       TEXT NOT NULL DEFAULT 'writing',
+                   source_id    INTEGER,
+                   occurrences  INTEGER NOT NULL DEFAULT 1,
+                   quiz_served  INTEGER NOT NULL DEFAULT 0,
+                   quiz_right   INTEGER NOT NULL DEFAULT 0,
+                   quiz_wrong   INTEGER NOT NULL DEFAULT 0,
+                   created_at   DATETIME NOT NULL DEFAULT (datetime('now')),
+                   last_seen_at DATETIME NOT NULL DEFAULT (datetime('now')),
+                   UNIQUE (profile_id, original, correction)
+               )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_lang_error_items_profile ON lang_error_items(profile_id, last_seen_at)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS lang_quiz_items (
+                   id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id    INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
+                   language      TEXT NOT NULL,
+                   source_ref    TEXT NOT NULL,
+                   kind          TEXT NOT NULL,
+                   question_type TEXT NOT NULL,
+                   question      TEXT NOT NULL,
+                   choices_json  TEXT,
+                   answer        TEXT NOT NULL,
+                   created_at    DATETIME NOT NULL DEFAULT (datetime('now')),
+                   UNIQUE (profile_id, source_ref)
+               )"""
+        )
+        rows = conn.execute(
+            """SELECT w.id, w.profile_id, w.text, w.feedback_json, p.language,
+                      COALESCE(w.corrected_at, w.created_at, datetime('now')) AS seen
+               FROM lang_writings w JOIN lang_profiles p ON p.id = w.profile_id
+               WHERE w.status = 'ready' AND w.feedback_json IS NOT NULL"""
+        ).fetchall()
+        kept = 0
+        for row in rows:
+            try:
+                feedback = json.loads(row["feedback_json"])
+            except (TypeError, ValueError):
+                continue
+            errors = feedback.get("errors") if isinstance(feedback, dict) else None
+            if not isinstance(errors, list):
+                continue
+            for raw in errors:
+                error = clean_error(raw, row["text"] or "")
+                if error is None:
+                    continue
+                cur = conn.execute(
+                    """INSERT OR IGNORE INTO lang_error_items
+                           (profile_id, language, original, correction, explanation, sentence, error_type,
+                            source, source_id, created_at, last_seen_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'writing', ?, ?, ?)""",
+                    (row["profile_id"], row["language"], error["original"], error["correction"],
+                     error["explanation"], error["sentence"], error["error_type"], row["id"],
+                     row["seen"], row["seen"]),
+                )
+                kept += cur.rowcount
+        if kept:
+            logger.info("Migration v51 : %d erreur(s) d'expressions écrites reprise(s) en exercices", kept)
+    logger.info("Migration SQLite v51 terminée")
 
 
 def _merge_subject(conn, old: str, new: str) -> None:

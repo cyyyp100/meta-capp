@@ -671,3 +671,57 @@ def test_v50_adds_the_intensive_tables_that_follow_their_document(fresh_db, monk
         conn.execute("DELETE FROM documents WHERE id=?", (doc,))
     assert conn.execute("SELECT COUNT(*) FROM intensive_progress").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM intensive_documents").fetchone()[0] == 0
+
+
+def test_v51_turns_corrected_writings_into_exercises(fresh_db, monkeypatch):
+    """Une base v50 : la migration crée les erreurs-exercices et les questions
+    de langue du quiz, et reprend les erreurs des expressions écrites déjà
+    corrigées — bornées comme les nouvelles ; une correction illisible ou une
+    erreur inutilisable est passée. Rejouée, rien ne double. Les deux tables
+    partent avec leur profil de langue."""
+    import json
+
+    from db import get_connection, migrations
+    from db.schema import SCHEMA_SQL, ensure_default_user
+
+    conn = get_connection()
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 50)
+    with conn:
+        conn.executescript(SCHEMA_SQL)
+        migrations.run_migrations(conn)
+        ensure_default_user(conn)
+        profile = conn.execute("INSERT INTO lang_profiles (user_id, language) VALUES (1, 'espagnol')").lastrowid
+        feedback = {"verdict": "partial", "corrected": "Yo estoy contento.", "errors": [
+            {"original": "es", "correction": "está", "error_type": "conjugaison", "explanation": "Un état."},
+            {"original": "x" * 500, "correction": "y", "error_type": "orthographe", "explanation": ""},
+            {"original": "Yo", "correction": "Yo", "error_type": "genre", "explanation": ""},
+            "pas un objet",
+        ]}
+        for text, status, raw in (
+            ("Hola. Yo es contento.", "ready", json.dumps(feedback)),
+            ("Otra.", "ready", "{illisible"),
+            ("Pendiente.", "pending", json.dumps(feedback)),
+        ):
+            conn.execute(
+                "INSERT INTO lang_writings (profile_id, task_json, text, status, feedback_json) VALUES (?, '{}', ?, ?, ?)",
+                (profile, text, status, raw),
+            )
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 51)
+    with conn:
+        migrations.run_migrations(conn)
+        migrations.run_migrations(conn)  # rejouée : rien ne double
+    assert _schema_version(conn) == 51
+    rows = [dict(r) for r in conn.execute("SELECT * FROM lang_error_items")]
+    assert len(rows) == 1
+    row = rows[0]
+    assert (row["original"], row["correction"], row["sentence"], row["source"], row["occurrences"]) == (
+        "es", "está", "Yo es contento.", "writing", 1)
+    with conn:
+        conn.execute(
+            """INSERT INTO lang_quiz_items (profile_id, language, source_ref, kind, question_type, question, answer)
+               VALUES (?, 'espagnol', 'error:1', 'error_detection', 'qcm', 'Q ?', 'está')""",
+            (profile,),
+        )
+        conn.execute("DELETE FROM lang_profiles WHERE id=?", (profile,))
+    assert conn.execute("SELECT COUNT(*) FROM lang_error_items").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM lang_quiz_items").fetchone()[0] == 0

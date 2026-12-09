@@ -96,6 +96,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keyword then press Enter: it appears first, already selected. Typing again an
   interest that is already there — whatever its capitals or accents — selects
   it instead of adding a copy.
+- **Your language mistakes become exercises.** A mistake corrected in your
+  writing (or in a short answer) comes back without the model: in the *Quiz*
+  page, where a language you practise now has its own questions — find the
+  right form in your own sentence, the right form from your lessons, put an
+  example back in order, the meaning of a word you met — and in catch-up and
+  review sessions, as a "right form" game. A mistake you get right moves back
+  in the queue; one you miss comes back sooner. Mistakes from writings
+  corrected before this version are included.
 
 ### Changed
 
@@ -103,8 +111,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the model only when it helps: a scanned page, a figure, or formulas. A page of
   well-extracted text goes without it.
 - **Your data gets new fields** (the passage a flashcard comes from, the mode a
-  session was read in). As for every format change, a copy of your data is made
-  first, in `backups/`.
+  session was read in, the reading units of a page and their validation, your
+  language mistakes kept as exercises). As for every format change, a copy of
+  your data is made first, in `backups/`.
 - **"Discreet" says what it does**: Clikoda never speaks up unprompted, only
   when you ask.
 

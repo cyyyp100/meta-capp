@@ -75,6 +75,7 @@ from i18n import t
 from metacog.gauges import stall_attention_drop
 from services import lang_activity as activity
 from services import lang_episodes as episodes
+from services import lang_errors
 from services import lang_games as games
 from services import lang_point_lesson as lessons
 from services import lang_progress as progress
@@ -752,6 +753,8 @@ def build_plan(profile: dict, language: str, mode: str, info: dict, *, run_seed:
         register_items("jeux", micro_all)
         if micro_all:
             steps.append(_step("jeux", games=[{"kind": "bonne_forme", "ease": 2, "items": micro_all}]))
+        # Ses propres erreurs, en « la bonne forme » (G7).
+        lang_errors.add_error_games(plan, profile, run_seed=run_seed)
         cards = _cards_view(profile, language, cards_cap)
         if cards:
             steps.append(_step("cartes", cards=cards))
@@ -777,6 +780,8 @@ def build_plan(profile: dict, language: str, mode: str, info: dict, *, run_seed:
             controle = _controle_step(profile, language, plan, add_episode, register_items, run_seed, cards)
             steps.append(controle)
             cards = cards[len(controle.get("cards") or []):]
+        # Ses propres erreurs, en « la bonne forme » (G7).
+        lang_errors.add_error_games(plan, profile, run_seed=run_seed)
         if cards:
             steps.append(_step("cartes", cards=cards))
         _goodbye(plan, runs_done)

@@ -1039,6 +1039,26 @@ LANG_WRITING_ERROR_TYPES: tuple[str, ...] = (
     "genre", "accord", "conjugaison", "ordre des mots", "préposition", "faux-ami", "orthographe",
     "registre", "vocabulaire",
 )
+# G7 — les erreurs deviennent des exercices, sans IA (services/lang_errors.py,
+# services/lang_quiz.py). Une erreur corrigée (écrit, production courte) est
+# gardée si son passage fautif et sa correction tiennent entre
+# LANG_ERROR_MIN_CHARS et LANG_ERROR_MAX_CHARS (au-delà, ce n'est plus une
+# « forme » à choisir) ; sa phrase et son explication sont bornées — c'est une
+# sortie du modèle. LANG_ERRORS_PER_RUN items « la bonne forme » tirés des
+# erreurs rejoignent les reprises et les bilans. La page Quiz sert, pour une
+# langue, au plus LANG_QUIZ_POOL questions préparées (erreurs, formes des
+# leçons, remises en ordre, LANG_QUIZ_VOCAB_MAX mots du lexique), à
+# identifiants décalés de LANG_QUIZ_ID_OFFSET (sur le modèle de
+# db/quiz_questions.STATIC_ID_OFFSET, 1 000 000) : la copie du serveur fait foi.
+LANG_ERROR_MIN_CHARS = 1
+LANG_ERROR_MAX_CHARS = 60
+LANG_ERROR_SENTENCE_MAX_CHARS = 240
+LANG_ERROR_EXPLANATION_MAX_CHARS = 300
+LANG_ERRORS_PER_RUN = 3
+LANG_QUIZ_ID_OFFSET = 2_000_000
+LANG_QUIZ_ID_SPAN = 1_000_000
+LANG_QUIZ_POOL = 60
+LANG_QUIZ_VOCAB_MAX = 20
 
 # C6 — acquisition (mot, puis signe d'écriture). Un mot est acquis après N
 # reconnaissances (lu au passage 2 sans le toucher, ou bien répondu dans un jeu)
@@ -1290,7 +1310,7 @@ if not getattr(sys, "frozen", False):
     if _db_override:
         DB_PATH = str(Path(_db_override).expanduser().resolve())
 
-DB_SCHEMA_VERSION = 50
+DB_SCHEMA_VERSION = 51
 # Copies de la base prises avant chaque montée de version (db/backups.py), dans
 # `backups/` à côté de la base. Les plus récentes sont gardées, les autres
 # effacées : chacune est un double complet des données de l'élève.

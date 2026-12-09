@@ -265,6 +265,11 @@ def correct_attempt(
                 # (réviser « tes accords » plutôt qu'un mot isolé).
                 error_type = (c.get("error_type") or "").strip() or "production"
                 save_lang_error(profile["id"], 0, error_type, word, target_phrase)
+        # Et elles deviennent des exercices (G7) ; la table historique est déjà écrite.
+        from services.lang_errors import record_errors
+
+        record_errors(profile, language, result.get("corrections") or [], user_attempt,
+                      source="correction", legacy=False)
     return result
 
 

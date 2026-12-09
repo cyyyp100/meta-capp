@@ -45,6 +45,11 @@ STRINGS: dict[str, dict[str, str]] = {
         # Partage local (services/share.py, D6)
         "intensive.fallback_cloze": "Complète : « {sentence} »",
         "intensive.fallback_restate": "Redis en une phrase, avec tes mots, l'idée de ce passage.",
+        # Quiz de langue, sans IA (services/lang_quiz.py, G7)
+        "lang_quiz.error": "Dans « {sentence} », que faut-il écrire à la place de « {original} » ?",
+        "lang_quiz.form": "Quelle forme convient : {cue} ?",
+        "lang_quiz.ordering": "Remets dans l'ordre : « {translation} »",
+        "lang_quiz.vocab": "Que veut dire « {word} » ?",
         "share.made_with": "Fait avec Meta-Capp",
         "share.ai_generated": "Généré avec l'aide d'une IA",
         "share.question": "Question",
@@ -321,6 +326,10 @@ STRINGS: dict[str, dict[str, str]] = {
         # Local sharing (services/share.py, D6)
         "intensive.fallback_cloze": "Fill in: “{sentence}”",
         "intensive.fallback_restate": "Say in one sentence, in your own words, what this passage means.",
+        "lang_quiz.error": "In “{sentence}”, what should be written instead of “{original}”?",
+        "lang_quiz.form": "Which form fits: {cue}?",
+        "lang_quiz.ordering": "Put back in order: “{translation}”",
+        "lang_quiz.vocab": "What does “{word}” mean?",
         "share.made_with": "Made with Meta-Capp",
         "share.ai_generated": "Generated with the help of AI",
         "share.question": "Question",

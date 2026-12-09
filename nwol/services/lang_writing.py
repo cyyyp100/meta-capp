@@ -417,6 +417,10 @@ def correct(writing_id: int) -> str:
                     "model": model},
     )
     logger.info("Expression écrite %s corrigée en %.0f s", writing_id, time.monotonic() - started)
+    # Les erreurs relevées deviennent des exercices (quiz, reprises, bilans) — G7.
+    from services.lang_errors import on_writing_ready
+
+    on_writing_ready(writing_id)
     return "ready"
 
 

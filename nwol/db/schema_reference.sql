@@ -1,7 +1,7 @@
 -- Schéma de référence de Meta-Capp — GÉNÉRÉ, ne pas éditer à la main.
 --
 -- Forme réelle d'une base neuve après application des migrations
--- (config.settings.DB_SCHEMA_VERSION = 50).
+-- (config.settings.DB_SCHEMA_VERSION = 51).
 -- Régénérer avec :  python scripts/dump_schema.py
 --
 -- Tables créées par une migration mais sans code lecteur ni écrivain
@@ -218,6 +218,26 @@ CREATE TABLE lang_episodes (
                    UNIQUE(profile_id, episode_n)
                );
 CREATE INDEX idx_lang_episodes_status ON lang_episodes(profile_id, status);
+CREATE TABLE lang_error_items (
+                   id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id   INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
+                   language     TEXT NOT NULL,
+                   original     TEXT NOT NULL,
+                   correction   TEXT NOT NULL,
+                   explanation  TEXT NOT NULL DEFAULT '',
+                   sentence     TEXT NOT NULL DEFAULT '',
+                   error_type   TEXT NOT NULL DEFAULT '',
+                   source       TEXT NOT NULL DEFAULT 'writing',
+                   source_id    INTEGER,
+                   occurrences  INTEGER NOT NULL DEFAULT 1,
+                   quiz_served  INTEGER NOT NULL DEFAULT 0,
+                   quiz_right   INTEGER NOT NULL DEFAULT 0,
+                   quiz_wrong   INTEGER NOT NULL DEFAULT 0,
+                   created_at   DATETIME NOT NULL DEFAULT (datetime('now')),
+                   last_seen_at DATETIME NOT NULL DEFAULT (datetime('now')),
+                   UNIQUE (profile_id, original, correction)
+               );
+CREATE INDEX idx_lang_error_items_profile ON lang_error_items(profile_id, last_seen_at);
 CREATE TABLE lang_errors (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             profile_id  INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
@@ -375,6 +395,19 @@ CREATE TABLE lang_program_progress (
                    introduced_episode_n INTEGER,
                    consolidated_at      DATETIME,
                    PRIMARY KEY (profile_id, point_id)
+               );
+CREATE TABLE lang_quiz_items (
+                   id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id    INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
+                   language      TEXT NOT NULL,
+                   source_ref    TEXT NOT NULL,
+                   kind          TEXT NOT NULL,
+                   question_type TEXT NOT NULL,
+                   question      TEXT NOT NULL,
+                   choices_json  TEXT,
+                   answer        TEXT NOT NULL,
+                   created_at    DATETIME NOT NULL DEFAULT (datetime('now')),
+                   UNIQUE (profile_id, source_ref)
                );
 CREATE TABLE lang_reports (
                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
