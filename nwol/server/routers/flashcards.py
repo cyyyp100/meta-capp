@@ -56,6 +56,9 @@ class SelectionSaveBody(BaseModel):
     page: int | None = Field(default=None, ge=1)
     quote: str = Field(default="", max_length=SELECTION_CARD_QUOTE_MAX_CHARS)
     cards: list[SelectionCard] = Field(min_length=1, max_length=SELECTION_CARD_MAX_CARDS)
+    # Les cartes viennent de « Clikoda propose » (relues par l'élève) : leur
+    # source le dit, pour la mention IA du partage (D6).
+    proposed: bool = False
 
 
 @router.get("")
@@ -139,7 +142,9 @@ def from_exchange(body: FromExchangeBody) -> dict:
         back=final_back,
         tags=(card or {}).get("tags"),
         difficulty=(card or {}).get("difficulty") or 2,
-        source="manual",
+        # Réécrite par Clikoda depuis un échange : pas une carte « manuelle »
+        # (le partage y met la mention IA, D6).
+        source="exchange",
         document_id=body.doc_id,
         origin=(front, back),
     )
@@ -167,7 +172,8 @@ def create_from_selection(body: SelectionSaveBody) -> dict:
     Une carte déjà connue n'est pas recréée (`created: false`)."""
     try:
         cards = create_selection_cards(
-            body.doc_id, body.page, body.quote, [card.model_dump() for card in body.cards]
+            body.doc_id, body.page, body.quote, [card.model_dump() for card in body.cards],
+            proposed=body.proposed,
         )
     except ValueError:
         raise HTTPException(status_code=422, detail="Carte vide ou trop longue")

@@ -46,6 +46,13 @@ DATA_ATTRIBUTIONS = (
     "(Unicode, Inc., licence Unicode) et de zdic.net, via pinyin-data et\n"
     "phrase-pinyin-data (mozillazg, MIT).\n"
 )
+# Ressources embarquées hors paquet (nwol/resources/) : leur licence voyage avec
+# elles, et elles sont nommées ici.
+EMBEDDED_RESOURCES = (
+    "Police Inter (Regular, Bold — The Inter Project Authors, github.com/rsms/inter),\n"
+    "SIL Open Font License 1.1 : embarquée dans nwol/resources/fonts/ pour dessiner\n"
+    "les cartes partagées ; texte de la licence : nwol/resources/fonts/OFL-Inter.txt.\n"
+)
 # Licences « faibles » admises, mais qui doivent être nommées dans le texte.
 WEAK_COPYLEFT = re.compile(r"\bMPL\b|Mozilla Public License", re.I)
 # Paquets dont les métadonnées ne nomment aucune licence alors que le paquet en
@@ -182,7 +189,7 @@ def main() -> int:
         "Meta-Capp est distribué sous licence MIT (LICENSE). Les composants ci-dessous\n"
         "sont embarqués dans le binaire et restent sous leur propre licence.\n"
         "Le code source des composants sous MPL-2.0 (certifi) est publié par leurs\n"
-        "auteurs sur PyPI, à la version indiquée.\n\n" + DATA_ATTRIBUTIONS
+        "auteurs sur PyPI, à la version indiquée.\n\n" + DATA_ATTRIBUTIONS + "\n" + EMBEDDED_RESOURCES
     ]
     problems: list[str] = []
     weak: list[str] = []

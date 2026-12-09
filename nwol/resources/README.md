@@ -69,3 +69,13 @@ mot** dans la première page du PDF. Si elles n'y sont pas, la recherche ne
 trouve rien et il ne se passe simplement rien de visible : la visite continue,
 sans surlignage. Après avoir déposé le PDF, ajuster `DEMO_QUOTES` en recopiant
 deux phrases de sa première page.
+
+## Les polices des cartes partagées
+
+| Fichier | Rôle |
+|---|---|
+| `fonts/Inter-Regular.ttf`, `fonts/Inter-Bold.ttf` | la police Inter, statique, pour dessiner les cartes partagées (`services/share.py`) |
+| `fonts/OFL-Inter.txt` | sa licence, SIL Open Font License 1.1, qui doit voyager avec elle |
+
+Tirées des woff2 de `@fontsource` (déjà dans les mentions tierces du frontend) ;
+nommées aussi en tête de `THIRD_PARTY_NOTICES.txt`.

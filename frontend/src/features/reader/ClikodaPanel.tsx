@@ -38,6 +38,7 @@ import { onEngagement } from "./engagement";
 import { renderMathToHtml } from "./renderMath";
 import { MathText } from "../../components/MathText";
 import { FULL_MODE, useCurrentReadingMode } from "../readingModes/useReadingModes";
+import { ShareDialog } from "../share/ShareDialog";
 
 interface QaFeedback {
   verdict: string;
@@ -908,6 +909,14 @@ export function ClikodaPanel({
     releaseWhileThinking();
   }
 
+  /** La question de l'élève qui a amené la réponse n° `index`, s'il y en a une. */
+  function previousQuestion(index: number): string {
+    for (let i = index - 1; i >= 0; i--) {
+      if (messages[i].role === "user") return messages[i].text;
+    }
+    return "";
+  }
+
   async function makeFlashcard(index: number) {
     // Un seul départ par réponse : le second clic — pendant la création ou
     // après — ne fait rien. Le serveur reconnaît de toute façon l'échange déjà
@@ -1160,6 +1169,12 @@ export function ClikodaPanel({
                         ? t("clikoda.fc_done")
                         : t("clikoda.flashcard")}
                   </button>
+                )}
+                {m.role === "assistant" && i > 0 && !demo && (
+                  // Partager l'échange (D6) : la question qui l'a amené, et la réponse.
+                  <span className="ml-3">
+                    <ShareDialog kind="exchange" payload={{ question: previousQuestion(i), answer: m.text }} />
+                  </span>
                 )}
               </div>
             ),

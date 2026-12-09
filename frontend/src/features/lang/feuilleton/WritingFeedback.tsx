@@ -8,6 +8,7 @@ import type { WritingFeedbackData, WritingView } from "../../../api/feuilleton";
 import { useT } from "../../../i18n";
 import { ProLine } from "./ProNote";
 import { StepTitle, Target } from "./ui";
+import { ShareDialog } from "../../share/ShareDialog";
 
 /** « ordre des mots » → ordre_des_mots, « préposition » → preposition : la clé i18n du type. */
 function slug(errorType: string): string {
@@ -39,6 +40,16 @@ function Marked({ text, feedback, rtl }: { text: string; feedback: WritingFeedba
   return <Target rtl={rtl} style={{ fontSize: rtl ? 22 : 17, lineHeight: 1.8, whiteSpace: "pre-wrap" }}>{parts}</Target>;
 }
 
+/** La phrase du texte qui contient l'erreur (ou le texte entier, à défaut). */
+function sentenceOf(text: string, original: string): string {
+  const at = text.indexOf(original);
+  if (at < 0) return "";
+  const start = Math.max(text.lastIndexOf(".", at), text.lastIndexOf("!", at), text.lastIndexOf("?", at), text.lastIndexOf("\n", at)) + 1;
+  const ends = [".", "!", "?", "\n"].map((c) => text.indexOf(c, at + original.length)).filter((i) => i >= 0);
+  const end = ends.length ? Math.min(...ends) + 1 : text.length;
+  return text.slice(start, end).trim();
+}
+
 export function WritingFeedback({ writing, rtl }: { writing: WritingView; rtl: boolean }) {
   const t = useT();
   const feedback = writing.feedback;
@@ -59,6 +70,11 @@ export function WritingFeedback({ writing, rtl }: { writing: WritingView; rtl: b
               <Target rtl={rtl} style={{ fontWeight: 600 }}>{e.correction}</Target>
               <span style={{ color: "var(--muted)", fontSize: 12 }}> · {t(`feuil.correction.type.${slug(e.error_type)}`)}</span>
               {e.explanation && <div style={{ color: "var(--text-soft)", fontSize: 14 }}>{e.explanation}</div>}
+              {/* Partager l'erreur corrigée (D6) : la phrase, l'erreur, sa correction. */}
+              <ShareDialog
+                kind="lang_error"
+                payload={{ sentence: sentenceOf(writing.text, e.original), original: e.original, correction: e.correction, explanation: e.explanation }}
+              />
             </li>
           ))}
         </ul>

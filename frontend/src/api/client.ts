@@ -226,13 +226,27 @@ export const api = {
       doc_id: docId,
       quote,
     }),
-  createSelectionCards: (docId: number, page: number, quote: string, cards: { front: string; back: string }[]) =>
+  createSelectionCards: (
+    docId: number,
+    page: number,
+    quote: string,
+    cards: { front: string; back: string }[],
+    proposed = false,
+  ) =>
     postJSON<{ cards: { id: number; front: string; back: string; created: boolean }[] }>("/api/flashcards/from-selection", {
       doc_id: docId,
       page,
       quote,
       cards,
+      proposed,
     }),
+  // Partage local (D6) : la carte est dessinée par le serveur local, copiée ou
+  // enregistrée dans Téléchargements/Meta-Capp. Rien ne part ailleurs.
+  shareRender: (kind: ShareKind, payload: SharePayload) =>
+    postJSON<{ data_uri: string; text: string; title: string }>("/api/share/render", { kind, payload, format: "png" }),
+  shareSave: (kind: ShareKind, payload: SharePayload, format: "png" | "pdf") =>
+    postJSON<{ name: string; token: string }>("/api/share/save", { kind, payload, format }),
+  shareReveal: (token: string) => postJSON<{ revealed: boolean }>("/api/share/reveal", { token }),
   // Relecture hebdomadaire : propositions en attente, appliquées (carte réécrite
   // ou supprimée) ou laissées par l'élève.
   flashcardSuggestions: () => getJSON<FlashcardSuggestion[]>("/api/flashcards/suggestions"),
@@ -617,6 +631,20 @@ export type PreferenceKey =
   | "reading_mode"
   | "assistant_submode";
 export type Preferences = Record<PreferenceKey, string>;
+
+/** Ce que l'on partage (D6) : les champs d'une carte, ou l'id d'une flashcard. */
+export type ShareKind = "quiz" | "lang_error" | "exchange" | "flashcard";
+export interface SharePayload {
+  question?: string;
+  user_answer?: string;
+  answer?: string;
+  feedback?: string;
+  sentence?: string;
+  original?: string;
+  correction?: string;
+  explanation?: string;
+  card_id?: number;
+}
 
 /** Ce que vit une séance dans un mode de lecture (config/settings.READING_MODES). */
 export interface ReadingModeFlags {

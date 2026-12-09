@@ -36,6 +36,7 @@ from server.routers import (
     quiz,
     reading,
     session,
+    share,
     shell,
     stats,
     updates,
@@ -238,6 +239,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router, prefix="/api")
     app.include_router(stats.router, prefix="/api")
     app.include_router(flashcards.router, prefix="/api")
+    app.include_router(share.router, prefix="/api")
     app.include_router(library.router, prefix="/api")
     app.include_router(highlights.router, prefix="/api")
     app.include_router(annotations.router, prefix="/api")

@@ -33,7 +33,7 @@ describe("SelectionCardsDialog", () => {
     expect(propose).not.toHaveBeenCalled();
     expect(create).toHaveBeenCalledWith(7, 3, selectionQuote(PASSAGE), [
       { front: "Que fait la photosynthèse ?", back: selectionQuote(PASSAGE) },
-    ]);
+    ], false);
     expect(onClose).toHaveBeenCalled();
   });
 
@@ -52,7 +52,7 @@ describe("SelectionCardsDialog", () => {
     await userEvent.click(screen.getByRole("button", { name: /garder|keep/i }));
     expect(create).toHaveBeenCalledWith(7, 3, expect.any(String), [
       { front: "Que stocke le glucose ?", back: "De l'énergie chimique." },
-    ]);
+    ], true);
   });
 
   it("dit quand Clikoda ne propose rien", async () => {

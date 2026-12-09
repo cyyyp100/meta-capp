@@ -72,6 +72,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   progress, and weighs little on your profile. *Study*: the full ritual, as
   before. Clikoda's guidance mode (discreet, normal, coach) is remembered from
   one session to the next.
+- **Share a card, without any server.** A question and its correction, a
+  corrected mistake in a language, an exchange with Clikoda or a flashcard
+  becomes an image or a PDF drawn on your computer: copy it, or save it in
+  *Downloads/Meta-Capp* — never over an existing file. The card carries
+  "Made with Meta-Capp", and "Generated with the help of AI" when Clikoda wrote
+  it; the files carry no hidden data (no file name, no path, no date). Nothing
+  is sent anywhere.
 - **Multiple-choice questions are corrected at once.** Clikoda now writes the
   explanation and the suggested flashcard together with the question, so your
   answer is checked and explained instantly, without waiting for the model. A
@@ -83,7 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Flashcards from a selection.** Select a passage in the reader, then
   *Flashcard*: write a quick card yourself (the passage is its answer), or let
   Clikoda suggest one to three cards that you read over and edit before keeping
-  them. The card keeps the page and the passage it came from.
+  them. The card keeps the page and the passage it came from, shown in your
+  flashcards.
 - **Interests are added with Enter.** When you start a language, type a
   keyword then press Enter: it appears first, already selected. Typing again an
   interest that is already there — whatever its capitals or accents — selects

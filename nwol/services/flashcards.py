@@ -311,8 +311,14 @@ def create_selection_cards(
     quote: str,
     cards: list[dict],
     user_id: int = DEFAULT_USER_ID,
+    *,
+    proposed: bool = False,
 ) -> list[dict]:
     """Garde les cartes que l'élève a relues sur une sélection (B8).
+
+    `proposed` : elles viennent de « Clikoda propose » (source `selection_ai`),
+    sinon l'élève les a écrites (`selection`) — la mention IA du partage en
+    dépend (D6).
 
     Le passage et sa page partent avec chaque carte (`source_quote`,
     `source_page`). Une carte déjà connue (même recto/verso au sens près) n'est
@@ -341,7 +347,7 @@ def create_selection_cards(
             user_id,
             front=front,
             back=back,
-            source="selection",
+            source="selection_ai" if proposed else "selection",
             document_id=doc_id,
             source_page=page,
             source_quote=quote or None,

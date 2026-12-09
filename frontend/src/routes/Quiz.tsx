@@ -3,7 +3,7 @@ import { motion, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-import { api } from "../api/client";
+import { api, type SharePayload } from "../api/client";
 import type {
   QuizAnswerRecord,
   QuizEvaluation,
@@ -30,6 +30,7 @@ import { VerdictBadge } from "../features/questions/VerdictBadge";
 import { answerWidget } from "../features/questions/registry";
 import { renderMathToHtml } from "../features/reader/renderMath";
 import { MathText } from "../components/MathText";
+import { ShareDialog } from "../features/share/ShareDialog";
 import { WhyButton } from "../features/science/WhyButton";
 import { formatDuration } from "../features/session/duration";
 import { useT } from "../i18n";
@@ -1044,7 +1045,7 @@ function QuestionCard({
           </div>
         )}
 
-        {result && <Correction result={result} />}
+        {result && <Correction result={result} share={{ question: q.question, user_answer: String(picked ?? draft ?? "") }} />}
         {sent && (
           <div className="mt-4 grid gap-2">
             <p className="m-0 text-[13px] text-muted-foreground">{t("quiz.deferred_note")}</p>
@@ -1063,8 +1064,9 @@ function QuestionCard({
   );
 }
 
-/** Correction affichée sous la question : verdict, retour de Clikoda, réponse attendue. */
-function Correction({ result }: { result: QuizEvaluation }) {
+/** Correction affichée sous la question : verdict, retour de Clikoda, réponse attendue.
+ *  `share` : la question et la réponse donnée, pour partager la carte (D6). */
+function Correction({ result, share }: { result: QuizEvaluation; share?: SharePayload }) {
   return (
     <div className="mt-4 grid gap-2">
       <VerdictBadge verdict={result.verdict} />
@@ -1077,6 +1079,14 @@ function Correction({ result }: { result: QuizEvaluation }) {
         </div>
       )}
       {result.expected_answer && <ExpectedAnswer text={result.expected_answer} />}
+      {share && result.verdict ? (
+        <div>
+          <ShareDialog
+            kind="quiz"
+            payload={{ ...share, answer: result.expected_answer, feedback: result.feedback }}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -1135,7 +1145,7 @@ function DeferredCorrections({
               {entry.user_answer}
             </div>
             {correction ? (
-              <Correction result={correction} />
+              <Correction result={correction} share={{ question: entry.question, user_answer: entry.user_answer }} />
             ) : (
               <div className="mt-3 grid gap-2">
                 {expected.get(rank) && <ExpectedAnswer text={expected.get(rank) ?? ""} />}

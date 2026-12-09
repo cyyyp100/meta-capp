@@ -49,10 +49,13 @@ export function SelectionCardsDialog({
   const [proposing, setProposing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [note, setNote] = useState("");
+  // Les cartes viennent de « Clikoda propose » : leur source le dira (mention IA du partage).
+  const [proposed, setProposed] = useState(false);
   const quote = selection ? selectionQuote(selection.text) : "";
 
   function reset() {
     setDrafts([]);
+    setProposed(false);
     setProposing(false);
     setSaving(false);
     setNote("");
@@ -65,6 +68,7 @@ export function SelectionCardsDialog({
 
   function quickCard() {
     setNote("");
+    setProposed(false);
     setDrafts([{ front: "", back: quote.slice(0, SELECTION_CARD_FIELD_MAX_CHARS) }]);
   }
 
@@ -74,7 +78,10 @@ export function SelectionCardsDialog({
     setNote("");
     try {
       const { cards } = await api.proposeSelectionCards(selection.docId, quote);
-      if (cards.length) setDrafts(cards.slice(0, SELECTION_CARD_MAX_CARDS));
+      if (cards.length) {
+        setDrafts(cards.slice(0, SELECTION_CARD_MAX_CARDS));
+        setProposed(true);
+      }
       else setNote(t("selection_cards.no_proposal"));
     } catch {
       setNote(t("selection_cards.no_proposal"));
@@ -98,6 +105,7 @@ export function SelectionCardsDialog({
         selection.page,
         quote,
         drafts.map((d) => ({ front: d.front.trim(), back: d.back.trim() })),
+        proposed,
       );
       const created = cards.filter((c) => c.created).length;
       toast.success(created ? t("selection_cards.saved", { n: created }) : t("selection_cards.already_known"));

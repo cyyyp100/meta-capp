@@ -1500,6 +1500,20 @@ PAGE_IMAGE_MIN_PATHS = 20
 PAGE_IMAGE_MATH_CHAR_RATIO = 0.02
 PAGE_IMAGE_MATH_FONT_SHARE = 0.08
 
+# ── Partage local (lot D, D6) ────────────────────────────────────────────────
+# Une carte dessinée sur la machine (services/share.py), copiée ou enregistrée
+# dans Téléchargements/Meta-Capp, jamais envoyée nulle part. Les six règles du
+# plan : sens unique, rien sur le réseau, aperçu exact, aucune donnée cachée,
+# écriture sans écrasement dans un seul dossier, mention « Fait avec Meta-Capp »
+# (et « Généré avec l'aide d'une IA » sur ce que Clikoda a écrit).
+SHARE_KINDS: tuple[str, ...] = ("quiz", "lang_error", "exchange", "flashcard")
+SHARE_WIDTH = 1080              # largeur de la carte, en pixels
+SHARE_FIELD_MAX_CHARS = 1200    # un champ de carte au plus (coupé au-delà)
+SHARE_FOLDER = "Meta-Capp"      # sous ~/Downloads (Téléchargements)
+# Cartes partagées dont le contenu vient de Clikoda : la mention IA y est
+# toujours. Une flashcard la porte selon sa source (voir services/share.py).
+SHARE_AI_KINDS: tuple[str, ...] = ("quiz", "lang_error", "exchange")
+
 # ── Recherche dans le document (Ctrl/Cmd+F du lecteur) ───────────────────────
 # Insensible aux accents et à la casse, à travers les mots coupés en fin de
 # ligne (services/reader_find.py). Une lettre seule trouverait toutes les
