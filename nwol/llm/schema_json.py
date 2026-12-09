@@ -10,7 +10,7 @@ import unicodedata
 from typing import Any
 
 from config import question_types, settings
-from config.settings import DOCUMENT_SUMMARY_MAX_CHARS, LANGUAGE_SCRIPTS
+from config.settings import DOCUMENT_SUMMARY_MAX_CHARS, INTENSIVE_UNITS_PER_PAGE_MAX, LANGUAGE_SCRIPTS
 from config.subjects import (
     FALLBACK_SUBJECT,
     canonical_subject,
@@ -637,7 +637,7 @@ def parse_intensive_questions(raw: str | dict) -> dict | None:
         if not isinstance(item, dict):
             continue
         unit = _int_value(item.get("unit", item.get("rank")))
-        if unit is None or unit < 1 or unit in questions:
+        if unit is None or not 1 <= unit <= INTENSIVE_UNITS_PER_PAGE_MAX or unit in questions:
             continue
         qtype = "qcm" if str(item.get("question_type") or "").strip().lower() == "qcm" else "open"
         question = _coerce_text(item.get("question"))

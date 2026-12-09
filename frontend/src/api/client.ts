@@ -645,6 +645,10 @@ export interface IntensiveState {
   pages_validated: number;
   page_count: number;
   review: { page: number; rank: number }[];
+  /** La recherche de la prochaine unité continue (longue suite de pages sans texte). */
+  searching?: boolean;
+  /** De la page de départ à la fin, rien à valider (pages sans texte). */
+  empty?: boolean;
 }
 export interface IntensiveUnit {
   rank: number;

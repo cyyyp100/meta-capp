@@ -70,6 +70,9 @@ const ZONE_SIDE_INSET = 24;
 // Durée d'un défilement décidé par le lecteur (cadrage animé de la zone) : le
 // garde-fou du plancher le laisse finir au lieu de le ramener en arrière.
 const PROGRAMMATIC_SCROLL_MS = 800;
+// Intensif : tant que le serveur cherche la prochaine unité (longue suite de
+// pages sans texte, découpée par morceaux), l'état est redemandé à ce rythme.
+const INTENSIVE_SEARCH_POLL_MS = 1500;
 // Marge au-dessus de la première page : la barre d'outils flotte là. Une page
 // amenée en haut de la vue (ouverture sur le marque-page) garde cette marge.
 const COLUMN_PAD_TOP = 70;
@@ -486,6 +489,8 @@ export function Reader() {
     queryKey: ["intensive", id],
     queryFn: () => api.intensiveState(id),
     enabled: intensiveOn,
+    // Une longue suite de pages sans texte se découpe en plusieurs appels.
+    refetchInterval: (query) => (query.state.data?.searching ? INTENSIVE_SEARCH_POLL_MS : false),
   });
   const intensiveState = intensiveOn ? intensiveQuery.data : undefined;
   const intensiveCurrent = intensiveState?.current ?? null;

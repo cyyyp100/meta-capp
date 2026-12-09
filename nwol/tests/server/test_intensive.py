@@ -109,6 +109,9 @@ def test_page_questions_are_validated_like_any_model_output():
         {"unit": 3, "question_type": "open", "question": "Pourquoi ?", "expected_answer": "Parce que."},
         {"unit": 4, "question_type": "open", "question": "Et ensuite ?", "expected_answer": "Ceci."},  # 2e ouverte
         {"unit": 1, "question_type": "open", "question": "Doublon", "expected_answer": "x"},
+        # Un rang qu'aucune page n'a (au plus INTENSIVE_UNITS_PER_PAGE_MAX unités).
+        {"unit": settings.INTENSIVE_UNITS_PER_PAGE_MAX + 1, "question_type": "qcm", "question": "Hors page ?",
+         "choices": ["Un", "Deux", "Trois"], "expected_answer": "Un", "explanation": "x"},
     ]}
     questions = parse_intensive_questions(raw)
     assert set(questions) == {1, 3}
@@ -234,3 +237,147 @@ def test_session_caps_keep_the_data_fair(client, tmp_path, make_pdf, intensive_m
             assert receive(ws, "intensive_progress")["status"] == "valid"
     assert len(applied) == 1
     assert len([c for c in get_flashcards(document_id=doc_id) if c["source"] == "auto"]) == 1
+
+
+# ── Bornes et attentes (relecture du lot G) ─────────────────────────────────
+
+QUESTION = {"question_type": "qcm", "question": "Que capte la chlorophylle ?",
+            "choices": ["La lumière", "L'eau", "Le sel"], "expected_answer": "La lumière",
+            "explanation": "Elle capte la lumière.", "flashcard": None}
+
+
+def _receive(ws, wanted):
+    for _ in range(20):
+        event = ws.receive_json()
+        if event.get("type") == wanted:
+            return event
+    raise AssertionError(wanted)
+
+
+def test_a_question_asked_while_its_page_is_prepared_is_served_at_the_end(client, tmp_path, make_pdf):
+    """La page N+1 se prépare en fond pendant qu'on lit la page N. La question
+    demandée avant la fin de cette préparation n'était jamais servie (et
+    Clikoda restait « occupée » toute la séance) : elle arrive à sa fin, sans
+    second appel au modèle."""
+    from services import intensive
+
+    doc_id, _path = _doc(tmp_path, make_pdf)
+    intensive.forget()
+    pending: list = []
+
+    def slow_generator(context, ok, err, model=""):
+        pending.append(ok)  # le modèle n'a pas encore répondu
+
+    assert intensive.prepare_page(doc_id, 2, generator=slow_generator, background=True)
+    got: list = []
+    intensive.unit_question(doc_id, 2, 1, got.append, generator=slow_generator)
+    assert got == [] and len(pending) == 1
+    pending[0]({1: {**QUESTION}})
+    assert len(got) == 1 and got[0]["question"] == QUESTION["question"]
+    assert got[0]["intensive"] == {"page": 2, "rank": 1}
+    pending[0]({})  # un rappel en double ne sert pas deux fois
+    assert len(got) == 1
+
+
+def test_background_preparations_are_bounded(client, tmp_path, make_pdf, monkeypatch):
+    """Entrée hostile : un client qui demande les questions de page en page ne
+    remplit pas la file du modèle — au plus INTENSIVE_PREPARE_PENDING_MAX pages
+    en fond. La question qu'on attend, elle, se prépare toujours."""
+    from services import intensive
+
+    monkeypatch.setattr(intensive, "INTENSIVE_PREPARE_PENDING_MAX", 2)
+    doc_id, _path = _doc(tmp_path, make_pdf, pages=[TWO_UNITS] * 5)
+    intensive.forget()
+    pending: list = []
+
+    def slow_generator(context, ok, err, model=""):
+        pending.append(ok)
+
+    try:
+        started = [intensive.prepare_page(doc_id, page, generator=slow_generator) for page in (1, 2, 3, 4)]
+        assert started == [True, True, False, False] and len(pending) == 2
+        got: list = []
+        intensive.unit_question(doc_id, 4, 1, got.append, generator=lambda c, ok, err, model="": ok({}))
+        assert len(got) == 1 and got[0]["fallback"]
+    finally:
+        for ok in pending:
+            ok({})
+
+
+def test_a_preparation_that_cannot_start_still_answers(client, tmp_path, make_pdf):
+    """Un appel qui lève avant d'enfiler : la question de secours est servie,
+    et la page ne reste pas « en cours » pour toujours."""
+    from services import intensive
+
+    doc_id, _path = _doc(tmp_path, make_pdf)
+    intensive.forget()
+
+    def broken(context, ok, err, model=""):
+        raise RuntimeError("file du modèle indisponible")
+
+    got: list = []
+    intensive.unit_question(doc_id, 1, 1, got.append, generator=broken)
+    assert len(got) == 1 and got[0]["fallback"]
+    intensive.forget()
+    calls: list = []
+    assert intensive.prepare_page(doc_id, 1, generator=lambda c, ok, err, model="": (calls.append(1), ok({})))
+    assert calls == [1]
+
+
+def test_a_long_run_of_pages_without_text_is_scanned_in_steps(client, tmp_path, make_pdf, monkeypatch):
+    """Entrée hostile : une longue suite de pages sans texte (scans). `state`
+    en découpe au plus INTENSIVE_SCAN_PAGES_MAX par appel et dit que la
+    recherche continue ; l'appel suivant reprend où le précédent s'est arrêté."""
+    from services import intensive
+
+    monkeypatch.setattr(intensive, "INTENSIVE_SCAN_PAGES_MAX", 4)
+    doc_id, _path = _doc(tmp_path, make_pdf, pages=[""] * 10 + [TWO_UNITS])
+    reads: list = []
+    real = intensive.page_units
+    monkeypatch.setattr(intensive, "page_units", lambda d, p, **k: (reads.append(p), real(d, p, **k))[1])
+    first = intensive.state(doc_id)
+    assert first["searching"] and first["current"] is None and len(reads) == 4
+    assert not first["empty"]
+    second = intensive.state(doc_id)
+    assert second["searching"] and len(reads) == 8
+    third = intensive.state(doc_id)
+    assert not third["searching"] and third["current"]["page"] == 11 and len(reads) == 11
+
+    scan_id, _scan = _doc(tmp_path, make_pdf, pages=["", ""], name="scan.pdf")
+    empty = intensive.state(scan_id)
+    assert empty["empty"] and empty["current"] is None and not empty["searching"]
+
+
+def test_the_reader_reads_units_off_the_event_loop(client, tmp_path, make_pdf, intensive_mode, monkeypatch):
+    """Les unités se relisent dans le PDF (verrou PDFium) : la question d'une
+    unité se prépare hors de la boucle asyncio, sa page est bornée au
+    document, et un échec revient au client au lieu de laisser Clikoda
+    « occupée »."""
+    import asyncio
+
+    from services import intensive
+
+    doc_id, _path = _doc(tmp_path, make_pdf)
+    seen: dict = {}
+
+    def fake_unit_question(d, p, r, ok, generator=None):
+        try:
+            asyncio.get_running_loop()
+            seen["in_loop"] = True
+        except RuntimeError:
+            seen["in_loop"] = False
+        seen["page"] = p
+        if r == 2:
+            raise intensive.IntensiveError("unit")
+        ok({**QUESTION, "intensive": {"page": p, "rank": r}})
+
+    monkeypatch.setattr(intensive, "unit_question", fake_unit_question)
+    monkeypatch.setattr(intensive, "prepare_page", lambda *a, **k: False)
+    with client.websocket_connect(f"/api/reader/{doc_id}/stream") as ws:
+        ws.send_json({"type": "intensive_question", "page": 99, "rank": 1})
+        _receive(ws, "qa_question")
+        assert seen == {"in_loop": False, "page": 3}
+        ws.send_json({"type": "intensive_question", "page": 1, "rank": 2})
+        assert _receive(ws, "error")["message"]
+        ws.send_json({"type": "intensive_question", "page": 1, "rank": 1})
+        _receive(ws, "qa_question")

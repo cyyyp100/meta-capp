@@ -63,6 +63,10 @@ export function IntensiveBar({
             </button>
           ) : null}
         </>
+      ) : state.searching ? (
+        <span className="text-muted-foreground">{t("intensive.searching")}</span>
+      ) : state.empty ? (
+        <span className="text-muted-foreground">{t("intensive.empty", { page: state.start_page })}</span>
       ) : (
         <span className="font-semibold text-success">{t("intensive.done")}</span>
       )}

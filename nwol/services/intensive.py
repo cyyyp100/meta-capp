@@ -18,6 +18,11 @@ import threading
 from collections import OrderedDict
 from typing import Callable
 
+from config.settings import (
+    INTENSIVE_PREPARE_PENDING_MAX,
+    INTENSIVE_QUESTION_CACHE_PAGES,
+    INTENSIVE_SCAN_PAGES_MAX,
+)
 from db import intensive as store
 from db.documents import get_document
 from i18n import t
@@ -121,14 +126,32 @@ def state(doc_id: int) -> dict:
 
     `current` : la première unité non validée à partir de la page de départ —
     là où le lecteur reprend (None : tout est validé). `unlocked_until` : la page
-    jusqu'où l'on peut avancer. Une page sans unité (scan) se passe librement."""
+    jusqu'où l'on peut avancer. Une page sans unité (scan) se passe librement.
+
+    Au plus INTENSIVE_SCAN_PAGES_MAX pages pas encore découpées sont lues par
+    appel : au-delà, `searching` dit que la recherche continue (l'interface
+    redemande) — une longue suite de scans ne tient pas une requête des
+    minutes. `empty` : de la page de départ à la fin, rien à valider."""
     doc = _document(doc_id)
     page_count = int(doc.get("page_count") or 0)
     done = _valid_progress(doc_id, doc)
     start = max(1, min(store.start_page(int(doc_id)), max(1, page_count)))
+    key = _content_key(doc)
     current = None
+    searching = False
+    seen_units = False
+    reached = page_count
+    fresh = 0
     for page in range(start, page_count + 1):
-        units = page_units(doc_id, page)
+        units = store.cached_units(key, page, UNITS_VERSION)
+        if units is None:
+            if fresh >= INTENSIVE_SCAN_PAGES_MAX:
+                searching = True
+                reached = page - 1
+                break
+            fresh += 1
+            units = page_units(doc_id, page)
+        seen_units = seen_units or bool(units)
         missing = [u["rank"] for u in units if u["rank"] not in done.get(page, {})]
         if missing:
             current = {"page": page, "rank": missing[0], "units": len(units)}
@@ -144,11 +167,13 @@ def state(doc_id: int) -> dict:
     ]
     return {
         "current": current,
-        "unlocked_until": current["page"] if current else page_count,
+        "unlocked_until": current["page"] if current else max(start, reached),
         "start_page": start,
         "pages_validated": validated_pages,
         "page_count": page_count,
         "review": review,
+        "searching": searching,
+        "empty": current is None and not searching and not seen_units and not done,
     }
 
 
@@ -185,8 +210,10 @@ def set_start(doc_id: int, page: int) -> dict:
 
 _QUESTIONS: OrderedDict[tuple, dict] = OrderedDict()
 _PENDING: set[tuple] = set()
+# Qui attend une page en cours de préparation : la question demandée pendant
+# que sa page se prépare en fond est servie à la fin de cette préparation.
+_WAITERS: dict[tuple, list[Callable[[dict], None]]] = {}
 _LOCK = threading.Lock()
-_CACHE_PAGES = 16
 
 
 def _cache_key(doc_id: int, page: int, doc: dict) -> tuple:
@@ -204,7 +231,7 @@ def _store_questions(key: tuple, questions: dict) -> None:
     with _LOCK:
         _QUESTIONS[key] = questions
         _QUESTIONS.move_to_end(key)
-        while len(_QUESTIONS) > _CACHE_PAGES:
+        while len(_QUESTIONS) > INTENSIVE_QUESTION_CACHE_PAGES:
             _QUESTIONS.popitem(last=False)
 
 
@@ -215,44 +242,96 @@ def prepare_page(
     generator: Callable | None = None,
     background: bool = True,
     on_done: Callable[[dict], None] | None = None,
-) -> None:
+    units: list[dict] | None = None,
+) -> bool:
     """Prépare les questions d'une page (un appel), en fond par défaut. Sans
-    modèle, ou sans réponse exploitable, la page garde des questions de secours."""
+    modèle, ou sans réponse exploitable, la page garde des questions de secours.
+
+    Renvoie True si `on_done` sera appelé (une fois) : tout de suite si la
+    page est prête, à la fin de sa préparation si elle est en cours — la
+    question demandée pendant que sa page se préparait en fond n'est jamais
+    perdue. False : rien à servir (document ou page illisible, page sans
+    unité, ou préparation en fond refusée). En fond, au plus
+    INTENSIVE_PREPARE_PENDING_MAX pages à la fois ; au-delà, la page se
+    préparera quand on la demandera. `units` : celles déjà lues (avec texte)."""
     from llm import ollama_client
 
     try:
         doc = _document(doc_id)
-        units = page_units(doc_id, page, with_text=True)
     except Exception:
         logger.debug("Intensif : page %s non préparée", page, exc_info=True)
-        return
+        return False
     key = _cache_key(doc_id, page, doc)
     with _LOCK:
-        if key in _QUESTIONS or key in _PENDING or not units:
-            ready = _QUESTIONS.get(key)
-            if ready is not None and on_done is not None:
-                on_done(ready)
-            return
-        _PENDING.add(key)
+        ready = _QUESTIONS.get(key)
+        if ready is None and key in _PENDING:
+            if on_done is not None:
+                _WAITERS.setdefault(key, []).append(on_done)
+            return True
+        if ready is None and background and len(_PENDING) >= INTENSIVE_PREPARE_PENDING_MAX:
+            logger.debug("Intensif : page %s non préparée en fond (%s en cours)", page, len(_PENDING))
+            return False
+    if ready is not None:
+        if on_done is not None:
+            on_done(ready)
+        return True
+    if units is None:
+        try:
+            units = page_units(doc_id, page, with_text=True)
+        except Exception:
+            logger.debug("Intensif : page %s illisible", page, exc_info=True)
+            return False
+    if not units:
+        return False
+    with _LOCK:
+        ready = _QUESTIONS.get(key)
+        if ready is None:
+            if on_done is not None:
+                _WAITERS.setdefault(key, []).append(on_done)
+            if key in _PENDING:
+                # Lancée par un autre fil pendant la lecture du PDF.
+                return True
+            _PENDING.add(key)
+    if ready is not None:
+        # Préparée par un autre fil pendant la lecture du PDF.
+        if on_done is not None:
+            on_done(ready)
+        return True
+
+    # Un rappel en double (réponse puis délai dépassé) ne sert pas deux fois.
+    once = threading.Lock()
 
     def done(result) -> None:
+        if not once.acquire(blocking=False):
+            return
         questions = result if isinstance(result, dict) else {}
         _store_questions(key, questions)
         with _LOCK:
             _PENDING.discard(key)
-        if on_done is not None:
-            on_done(questions)
+            waiters = _WAITERS.pop(key, [])
+        for waiter in waiters:
+            try:
+                waiter(questions)
+            except Exception:
+                logger.exception("Intensif : question de la page %s non servie", page)
 
     def failed(_message: str) -> None:
         done({})
 
     context = {"units": [{"rank": u["rank"], "text": u["text"]} for u in units], "doc_title": doc.get("title") or ""}
     run = generator or ollama_client.generate_intensive_questions_async
-    if background:
-        with ollama_client.background_tasks():
+    try:
+        if background:
+            with ollama_client.background_tasks():
+                run(context, done, failed)
+        else:
             run(context, done, failed)
-    else:
-        run(context, done, failed)
+    except Exception:
+        # Un appel qui lève avant d'enfiler : la page ne reste pas « en cours »
+        # pour toujours, et qui l'attendait reçoit les questions de secours.
+        logger.exception("Intensif : préparation de la page %s impossible", page)
+        done({})
+    return True
 
 
 def unit_question(doc_id: int, page: int, rank: int, on_ready: Callable[[dict], None], *, generator: Callable | None = None) -> None:
@@ -274,7 +353,10 @@ def unit_question(doc_id: int, page: int, rank: int, on_ready: Callable[[dict], 
     if ready is not None:
         serve(ready)
         return
-    prepare_page(doc_id, page, generator=generator, background=False, on_done=serve)
+    if not prepare_page(doc_id, page, generator=generator, background=False, on_done=serve, units=units):
+        # Rien ne viendra de la préparation (document retiré entre-temps…) :
+        # la question de secours, plutôt qu'une attente sans fin.
+        serve({})
 
 
 _TERM_RE = re.compile(r"\b[^\W\d_][\w'-]{5,}\b", re.UNICODE)

@@ -1109,19 +1109,27 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
             # préparée tout de suite, à défaut une question de secours sans modèle.
             # La page suivante se prépare en fond.
             sid = msg.session_id
-            unit = (int(msg.page), int(msg.rank))
+            unit = (page, int(msg.rank))
             await out.put(loading("question"))
 
             def on_unit_question(result, _unit=unit, _sid=sid) -> None:
                 state["intensive_unit"] = _unit
                 emit_question(result, _unit[0], _sid, gated=False)
 
-            launch(
-                "question",
-                lambda ok, err, _unit=unit: intensive.unit_question(doc_id, _unit[0], _unit[1], ok),
-                on_unit_question,
-                report_error,
-            )
+            def start_unit(ok, err, _unit=unit) -> None:
+                # Les unités se relisent dans le PDF (verrou PDFium, attente
+                # bornée mais longue) : jamais dans la boucle asyncio. Dans un
+                # fil, une erreur n'est plus levée vers `launch` : elle est rendue.
+                def work() -> None:
+                    try:
+                        intensive.unit_question(doc_id, _unit[0], _unit[1], ok)
+                    except Exception:
+                        logger.debug("Question Intensif impossible", exc_info=True)
+                        err(t("assistant.failed"))
+
+                loop.run_in_executor(None, work)
+
+            launch("question", start_unit, on_unit_question, report_error)
             await loop.run_in_executor(None, intensive.prepare_page, doc_id, unit[0] + 1)
         elif kind == "intensive_stuck" and state["reading_mode"].intensive:
             # « Je bloque », après INTENSIVE_STUCK_AFTER réponses fausses : la page

@@ -1531,6 +1531,16 @@ PAGE_IMAGE_MATH_FONT_SHARE = 0.08
 INTENSIVE_UNIT_MIN_CHARS = 160
 INTENSIVE_UNIT_MAX_CHARS = 1800
 INTENSIVE_UNITS_PER_PAGE_MAX = 6
+# Bornes de travail (entrées hostiles, cf. architecture/36) : où en est
+# l'Intensif (services/intensive.state) lit au plus INTENSIVE_SCAN_PAGES_MAX
+# pages pas encore découpées par appel — une longue suite de pages sans texte
+# (scans) se découvre en plusieurs fois, l'interface redemande ; au plus
+# INTENSIVE_PREPARE_PENDING_MAX pages préparées en fond à la fois (la question
+# qu'on attend, elle, se prépare toujours) ; les questions de
+# INTENSIVE_QUESTION_CACHE_PAGES pages gardées en mémoire.
+INTENSIVE_SCAN_PAGES_MAX = 30
+INTENSIVE_PREPARE_PENDING_MAX = 2
+INTENSIVE_QUESTION_CACHE_PAGES = 16
 
 # ── Partage local (lot D, D6) ────────────────────────────────────────────────
 # Une carte dessinée sur la machine (services/share.py), copiée ou enregistrée

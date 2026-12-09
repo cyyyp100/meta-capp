@@ -48,4 +48,15 @@ describe("IntensiveBar", () => {
     );
     expect(screen.getByText("Tout est validé.")).toBeInTheDocument();
   });
+
+  it("ne dit pas « tout est validé » quand la recherche continue ou qu'il n'y a pas de texte", () => {
+    useLangStore.setState({ lang: "fr" });
+    const props = { chapters: [], canSkip: false, busy: false, onAsk: vi.fn(), onSkip: vi.fn(), onStartAt: vi.fn() };
+    const { rerender } = render(<IntensiveBar state={{ ...STATE, current: null, searching: true }} {...props} />);
+    expect(screen.getByText("Recherche du passage suivant…")).toBeInTheDocument();
+    expect(screen.queryByText("Tout est validé.")).not.toBeInTheDocument();
+    rerender(<IntensiveBar state={{ ...STATE, current: null, start_page: 4, empty: true }} {...props} />);
+    expect(screen.getByText(/Rien à valider à partir de la page 4/)).toBeInTheDocument();
+    expect(screen.queryByText("Tout est validé.")).not.toBeInTheDocument();
+  });
 });
