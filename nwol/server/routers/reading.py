@@ -338,6 +338,26 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
     # texte. Fire-and-forget, best-effort (warm_index avale ses erreurs).
     asyncio.ensure_future(loop.run_in_executor(None, pdf_rag.warm_index, doc_id))
 
+    def prepare_intensive() -> None:
+        """Intensif : la page où l'on reprend se prépare dès l'ouverture, en fond
+        — pendant le sas d'entrée —, pour que sa première question n'attende pas
+        le modèle. Les pages suivantes se préparent à la première question de
+        celle d'avant. Best-effort."""
+        if not state["reading_mode"].intensive:
+            return
+
+        def work() -> None:
+            try:
+                current = intensive.state(doc_id)["current"]
+                if current:
+                    intensive.prepare_page(doc_id, current["page"])
+            except Exception:
+                logger.debug("Préparation Intensif à l'ouverture ignorée", exc_info=True)
+
+        asyncio.ensure_future(loop.run_in_executor(None, work))
+
+    prepare_intensive()
+
     def clamp_page(raw) -> int:
         try:
             page = int(raw if raw is not None else state["page"])
@@ -1024,6 +1044,7 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
             allowed = state["reading_mode"].submodes
             if allowed and state["mode"] not in allowed:
                 state["mode"] = ASSISTANT_DEFAULT_MODE
+            prepare_intensive()
             return
 
         if kind == "mode":

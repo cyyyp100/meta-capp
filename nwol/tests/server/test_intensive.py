@@ -381,3 +381,59 @@ def test_the_reader_reads_units_off_the_event_loop(client, tmp_path, make_pdf, i
         assert _receive(ws, "error")["message"]
         ws.send_json({"type": "intensive_question", "page": 1, "rank": 1})
         _receive(ws, "qa_question")
+
+
+def test_the_resume_page_is_prepared_as_the_reader_opens(client, tmp_path, make_pdf, intensive_mode, monkeypatch):
+    """G8 : la page où l'on reprend se prépare dès l'ouverture du lecteur (pendant
+    le sas), pas à la première question — qui attendait alors tout un appel au
+    modèle. Hors Intensif, rien ne se prépare."""
+    import time
+
+    from services import intensive, reading_modes
+
+    doc_id, _path = _doc(tmp_path, make_pdf)
+    intensive.set_start(doc_id, 2)
+    prepared: list = []
+    monkeypatch.setattr(intensive, "prepare_page", lambda d, p, **k: prepared.append((d, p)) or True)
+    with client.websocket_connect(f"/api/reader/{doc_id}/stream"):
+        deadline = time.monotonic() + 3
+        while not prepared and time.monotonic() < deadline:
+            time.sleep(0.02)
+    assert prepared == [(doc_id, 2)]
+
+    prepared.clear()
+    monkeypatch.setattr(reading_modes, "current", lambda: settings.READING_MODES["etude"])
+    with client.websocket_connect(f"/api/reader/{doc_id}/stream") as ws:
+        ws.send_json({"type": "viewport", "page": 1})
+        time.sleep(0.2)
+    assert prepared == []
+
+
+def test_a_closed_question_does_not_wait_for_a_slow_page(client, tmp_path, make_pdf):
+    """G8 : une page de questions prend une à trois minutes à un modèle local.
+    Sa page pas prête, la question attend au plus INTENSIVE_QUESTION_WAIT_S puis
+    reçoit la question de secours (QCM à trous) ; les questions du modèle,
+    arrivées ensuite, servent les unités suivantes — sans servir deux fois la
+    première, ni rappeler le modèle."""
+    import time
+
+    from services import intensive
+
+    doc_id, _path = _doc(tmp_path, make_pdf)
+    intensive.forget()
+    pending: list = []
+
+    def slow(context, ok, err, model=""):
+        pending.append(ok)
+
+    got: list = []
+    intensive.unit_question(doc_id, 3, 1, got.append, generator=slow, wait_s=0.05)
+    deadline = time.monotonic() + 2
+    while not got and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(got) == 1 and got[0]["fallback"] and got[0]["question_type"] == "qcm"
+    pending[0]({1: {**QUESTION}, 2: {**QUESTION, "question": "Et la seconde ?"}})
+    assert len(got) == 1
+    later: list = []
+    intensive.unit_question(doc_id, 3, 2, later.append, generator=slow)
+    assert later and later[0]["question"] == "Et la seconde ?" and len(pending) == 1

@@ -1561,6 +1561,11 @@ INTENSIVE_UNITS_PER_PAGE_MAX = 6
 INTENSIVE_SCAN_PAGES_MAX = 30
 INTENSIVE_PREPARE_PENDING_MAX = 2
 INTENSIVE_QUESTION_CACHE_PAGES = 16
+# Essai réel (G8) : une page de questions prend une à trois minutes à un modèle
+# local. Une question demandée avant que sa page soit prête attend au plus
+# INTENSIVE_QUESTION_WAIT_S, puis reçoit la question de secours (QCM à trous,
+# corrigé sur place) ; la préparation continue pour les unités suivantes.
+INTENSIVE_QUESTION_WAIT_S = 5.0
 
 # ── Partage local (lot D, D6) ────────────────────────────────────────────────
 # Une carte dessinée sur la machine (services/share.py), copiée ou enregistrée

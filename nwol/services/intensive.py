@@ -21,6 +21,7 @@ from typing import Callable
 from config.settings import (
     INTENSIVE_PREPARE_PENDING_MAX,
     INTENSIVE_QUESTION_CACHE_PAGES,
+    INTENSIVE_QUESTION_WAIT_S,
     INTENSIVE_SCAN_PAGES_MAX,
 )
 from db import intensive as store
@@ -334,17 +335,34 @@ def prepare_page(
     return True
 
 
-def unit_question(doc_id: int, page: int, rank: int, on_ready: Callable[[dict], None], *, generator: Callable | None = None) -> None:
-    """La question d'une unité : celle préparée pour la page, sinon la page est
-    préparée tout de suite ; à défaut, une question de secours sans modèle."""
+def unit_question(
+    doc_id: int,
+    page: int,
+    rank: int,
+    on_ready: Callable[[dict], None],
+    *,
+    generator: Callable | None = None,
+    wait_s: float | None = None,
+) -> None:
+    """La question d'une unité, servie UNE fois : celle préparée pour la page.
+
+    Sa page n'est pas prête (G8 : un appel par page prend une à trois minutes
+    sur un modèle local) : sa préparation est lancée — ou attendue si elle est
+    en cours — au plus INTENSIVE_QUESTION_WAIT_S ; au-delà, la question de
+    secours (un QCM à trous, corrigé sur place) est servie tout de suite. La
+    préparation continue et sert les unités suivantes : on n'attend pas le
+    modèle pour une question fermée."""
     doc = _document(doc_id)
     key = _cache_key(doc_id, page, doc)
     units = page_units(doc_id, page, with_text=True)
     unit = next((u for u in units if u["rank"] == int(rank)), None)
     if unit is None:
         raise IntensiveError("unit")
+    once = threading.Lock()
 
     def serve(questions: dict) -> None:
+        if not once.acquire(blocking=False):
+            return  # déjà servie (secours après l'attente, puis la page arrive)
         question = (questions or {}).get(int(rank)) or fallback_question(unit["text"], [u["text"] for u in units])
         on_ready({**question, "intensive": {"page": int(page), "rank": int(rank)}})
 
@@ -357,6 +375,11 @@ def unit_question(doc_id: int, page: int, rank: int, on_ready: Callable[[dict], 
         # Rien ne viendra de la préparation (document retiré entre-temps…) :
         # la question de secours, plutôt qu'une attente sans fin.
         serve({})
+        return
+    grace = INTENSIVE_QUESTION_WAIT_S if wait_s is None else wait_s
+    timer = threading.Timer(max(0.0, grace), serve, args=({},))
+    timer.daemon = True
+    timer.start()
 
 
 _TERM_RE = re.compile(r"\b[^\W\d_][\w'-]{5,}\b", re.UNICODE)
