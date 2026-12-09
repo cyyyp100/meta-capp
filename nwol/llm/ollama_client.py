@@ -43,6 +43,7 @@ from llm.prompts import (
     build_evaluation_prompt,
     build_flashcard_check_prompt,
     build_flashcard_prompt,
+    build_intensive_questions_prompt,
     build_selection_flashcards_prompt,
     build_intervention_prompt,
     build_meta_cognition_analysis_prompt,
@@ -61,6 +62,7 @@ from llm.schema_json import (
     parse_evaluation,
     parse_flashcard,
     parse_flashcard_check,
+    parse_intensive_questions,
     parse_selection_flashcards,
     parse_follow_up,
     parse_intervention,
@@ -88,6 +90,9 @@ _TASK_PRIORITY: dict[str, int] = {
     # ce que le lecteur pourrait encore enfiler avant que son WebSocket se ferme.
     "session_summary":          1,
     "question":                 2,
+    # Questions d'une page en Intensif : attendues quand l'élève est sur la
+    # page (sinon préparées en fond, cf. services/intensive.prepare_page).
+    "intensive_questions":      2,
     "assistant_answer":         3,
     "evaluation":               4,
     "rephrasing":               5,
@@ -1031,6 +1036,15 @@ def make_standalone_flashcard_async(
         paragraph=context.get("paragraph") or "",
     )
     return _run_json_async("flashcard_standalone", prompt, parse_flashcard, on_success, on_error, model)
+
+
+def generate_intensive_questions_async(context: dict, on_success, on_error, model: str = "") -> None:
+    """Les questions d'une page en Intensif, une par unité, en un seul appel (lot G)."""
+    prompt = build_intensive_questions_prompt(
+        units=context.get("units") or [],
+        doc_title=context.get("doc_title") or "",
+    )
+    return _run_json_async("intensive_questions", prompt, parse_intensive_questions, on_success, on_error, model)
 
 
 def make_selection_flashcards_async(context: dict, on_success, on_error, model: str = "") -> None:

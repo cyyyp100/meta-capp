@@ -262,6 +262,11 @@ def run_migrations(conn) -> None:
         _set_version(conn, 49)
         current = 49
 
+    if current < 50 <= TARGET_SCHEMA_VERSION:
+        _migrate_to_v50(conn)
+        _set_version(conn, 50)
+        current = 50
+
     if current < TARGET_SCHEMA_VERSION:
         _set_version(conn, TARGET_SCHEMA_VERSION)
 
@@ -2189,6 +2194,56 @@ def _migrate_to_v49(conn) -> None:
             "CREATE INDEX IF NOT EXISTS idx_reading_mode_changes_session ON reading_mode_changes(session_id, id)"
         )
     logger.info("Migration SQLite v49 terminée")
+
+
+def _migrate_to_v50(conn) -> None:
+    """Le mode Intensif (lot G) : les unités de lecture et leur validation.
+
+    L'Intensif vérifie la compréhension unité par unité (un paragraphe, à
+    défaut un tiers de page) et ne valide une page qu'à son passage :
+
+    * `reading_units` — le cache du découpage d'une page (pdf_viewer/units) :
+      empreinte du fichier, page, version du découpage, et pour chaque unité son
+      rang, sa boîte et l'empreinte de son texte (jamais le texte lui-même) ;
+    * `intensive_progress` — par unité : « valid » ou « review » (passée par
+      « Je bloque »), avec l'empreinte du fichier et celle de la page au moment
+      de la validation. Un PDF remplacé ne perd que les pages dont le texte a
+      changé. Part avec son document (ON DELETE CASCADE) ;
+    * `intensive_documents` — la page de départ choisie par « Commencer à un
+      chapitre ».
+
+    Rejouable : `CREATE … IF NOT EXISTS`."""
+    logger.info("Migration SQLite v50 démarrée")
+    with conn:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS reading_units (
+                   content_hash TEXT NOT NULL,
+                   page         INTEGER NOT NULL,
+                   version      INTEGER NOT NULL,
+                   units_json   TEXT NOT NULL,
+                   PRIMARY KEY (content_hash, page)
+               )"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS intensive_progress (
+                   document_id  INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                   page         INTEGER NOT NULL,
+                   rank         INTEGER NOT NULL,
+                   status       TEXT NOT NULL CHECK (status IN ('valid', 'review')),
+                   content_hash TEXT,
+                   page_hash    TEXT NOT NULL,
+                   updated_at   DATETIME NOT NULL DEFAULT (datetime('now')),
+                   PRIMARY KEY (document_id, page, rank)
+               )"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS intensive_documents (
+                   document_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+                   start_page  INTEGER NOT NULL DEFAULT 1,
+                   updated_at  DATETIME NOT NULL DEFAULT (datetime('now'))
+               )"""
+        )
+    logger.info("Migration SQLite v50 terminée")
 
 
 def _merge_subject(conn, old: str, new: str) -> None:

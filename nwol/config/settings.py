@@ -113,6 +113,9 @@ OLLAMA_TASK_OPTIONS: dict[str, dict] = {
     # Cartes proposées sur une sélection du lecteur (B8) : 1 à 3 cartes, le
     # passage plafonné à SELECTION_CARD_QUOTE_MAX_CHARS.
     "flashcard_selection":      {"num_ctx": 3072, "num_predict": 420, "temperature": 0.2},
+    # Questions d'une page en Intensif (lot G) : une par unité (au plus
+    # INTENSIVE_UNITS_PER_PAGE_MAX), surtout des QCM avec leur explication.
+    "intensive_questions":      {"num_ctx": 6144, "num_predict": 1100, "temperature": 0.2},
     # Règles de langue d'une carte manuelle (services/flashcards) : six champs
     # courts en JSON structuré, ~60 tokens — le double pour ne jamais couper.
     # Prompt ~500 tokens au pire (deux faces de MANUAL_CARD_LANG_MAX_CHARS).
@@ -1287,7 +1290,7 @@ if not getattr(sys, "frozen", False):
     if _db_override:
         DB_PATH = str(Path(_db_override).expanduser().resolve())
 
-DB_SCHEMA_VERSION = 49
+DB_SCHEMA_VERSION = 50
 # Copies de la base prises avant chaque montée de version (db/backups.py), dans
 # `backups/` à côté de la base. Les plus récentes sont gardées, les autres
 # effacées : chacune est un double complet des données de l'élève.
@@ -1333,6 +1336,11 @@ class ReadingMode:
     counts_as_session: bool
     # Sous-modes de Clikoda permis (ASSISTANT_MODES) ; vide : pas de sélecteur.
     submodes: tuple[str, ...]
+    # Intensif (lot G) : la compréhension se valide unité par unité. Plafonds
+    # par séance (G6) : réponses qui font bouger les jauges, cartes d'office.
+    intensive: bool = False
+    gauge_answers_max: int | None = None
+    auto_cards_max: int | None = None
 
 
 READING_MODES: dict[str, ReadingMode] = {
@@ -1349,6 +1357,20 @@ READING_MODES: dict[str, ReadingMode] = {
         auto_flashcards=True, profile_weight=1.0, counts_as_session=True, submodes=ASSISTANT_MODES,
     ),
 }
+# Intensif (lot G) : on lit page par page, une unité à la fois (pdf_viewer/units),
+# et chaque unité se valide par une question ; les deux sas de l'Étude restent.
+# « Je bloque » s'offre après INTENSIVE_STUCK_AFTER réponses fausses : la page
+# est validée, l'unité marquée « à revoir ». Données justes (G6) : au plus
+# INTENSIVE_GAUGE_ANSWERS_MAX réponses d'une séance font bouger les jauges, au
+# plus INTENSIVE_AUTO_CARDS_MAX cartes d'office, et seulement pour une idée clé.
+INTENSIVE_STUCK_AFTER = 2
+INTENSIVE_GAUGE_ANSWERS_MAX = 12
+INTENSIVE_AUTO_CARDS_MAX = 5
+READING_MODES["intensif"] = ReadingMode(
+    "intensif", entry_sas=True, exit_sas=True, questions=True, spontaneous=False,
+    auto_flashcards=True, profile_weight=1.0, counts_as_session=True, submodes=(),
+    intensive=True, gauge_answers_max=INTENSIVE_GAUGE_ANSWERS_MAX, auto_cards_max=INTENSIVE_AUTO_CARDS_MAX,
+)
 READING_MODE_DEFAULT = "etude"
 # Les modes proposés à l'élève. L'Intensif n'y entre qu'au lot G (étape G9) :
 # tant qu'il n'est pas livré, on ne promet rien.

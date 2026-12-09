@@ -43,6 +43,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "assistant.mode_changed": "Mode d'accompagnement : {mode}",
         "assistant.no_questions_in_mode": "Le mode Lecture ne pose pas de questions : passe en Étude pour t'entraîner.",
         # Partage local (services/share.py, D6)
+        "intensive.fallback_cloze": "Complète : « {sentence} »",
+        "intensive.fallback_restate": "Redis en une phrase, avec tes mots, l'idée de ce passage.",
         "share.made_with": "Fait avec Meta-Capp",
         "share.ai_generated": "Généré avec l'aide d'une IA",
         "share.question": "Question",
@@ -317,6 +319,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "assistant.mode_changed": "Guidance mode: {mode}",
         "assistant.no_questions_in_mode": "Reading mode asks no questions: switch to Study to practise.",
         # Local sharing (services/share.py, D6)
+        "intensive.fallback_cloze": "Fill in: “{sentence}”",
+        "intensive.fallback_restate": "Say in one sentence, in your own words, what this passage means.",
         "share.made_with": "Made with Meta-Capp",
         "share.ai_generated": "Generated with the help of AI",
         "share.question": "Question",

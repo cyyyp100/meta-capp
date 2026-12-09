@@ -640,3 +640,34 @@ def test_v49_gives_reading_sessions_a_mode_and_a_log(fresh_db, monkeypatch):
         conn.execute("INSERT INTO reading_mode_changes (session_id, mode) VALUES (?, 'lecture')", (session,))
         conn.execute("DELETE FROM reading_sessions WHERE id=?", (session,))
     assert conn.execute("SELECT COUNT(*) FROM reading_mode_changes").fetchone()[0] == 0
+
+
+def test_v50_adds_the_intensive_tables_that_follow_their_document(fresh_db, monkeypatch):
+    """Une base v49 : la migration crée le cache des unités, la progression
+    Intensif et la page de départ ; la progression part avec son document.
+    Rejouable."""
+    from db import get_connection, migrations
+    from db.schema import SCHEMA_SQL, ensure_default_user
+
+    conn = get_connection()
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 49)
+    with conn:
+        conn.executescript(SCHEMA_SQL)
+        migrations.run_migrations(conn)
+        ensure_default_user(conn)
+        doc = conn.execute("INSERT INTO documents (path, filename, page_count) VALUES ('/tmp/i.pdf', 'i.pdf', 3)").lastrowid
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 50)
+    with conn:
+        migrations.run_migrations(conn)
+        migrations.run_migrations(conn)  # rejouée : aucune erreur, rien ne change
+    assert _schema_version(conn) == 50
+    with conn:
+        conn.execute(
+            "INSERT INTO intensive_progress (document_id, page, rank, status, page_hash) VALUES (?, 1, 1, 'valid', 'h')",
+            (doc,),
+        )
+        conn.execute("INSERT INTO intensive_documents (document_id, start_page) VALUES (?, 2)", (doc,))
+        conn.execute("INSERT INTO reading_units (content_hash, page, version, units_json) VALUES ('c', 1, 1, '[]')")
+        conn.execute("DELETE FROM documents WHERE id=?", (doc,))
+    assert conn.execute("SELECT COUNT(*) FROM intensive_progress").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM intensive_documents").fetchone()[0] == 0

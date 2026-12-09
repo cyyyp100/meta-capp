@@ -54,6 +54,7 @@ from config.settings import (
     ASSISTANT_MODES,
     ATTENTION_ENGAGEMENT_CREDIT,
     FOCUS_DEFAULT_MIN,
+    INTENSIVE_STUCK_AFTER,
     PAUSE_DEFAULT_MIN,
     PAUSE_MAX_MIN,
     SESSION_HEARTBEAT_S,
@@ -84,6 +85,7 @@ from server.events import push_threadsafe
 from services import (
     assistant,
     flashcards as flashcards_service,
+    intensive,
     library,
     llm_models,
     pdf_rag,
@@ -126,9 +128,11 @@ class ReaderMessage(BaseModel):
     type: Literal[
         "viewport", "mode", "focus", "ask", "rephrase", "recap", "hook",
         "start_qa", "qa_answer", "activity", "engage", "pause", "resume", "start_reading",
-        "flag_question", "reading_mode",
+        "flag_question", "reading_mode", "intensive_question", "intensive_stuck",
     ]
     page: int | None = None
+    # Rang d'une unité de lecture (Intensif, lot G).
+    rank: int | None = None
     hidden: bool = False
     engaged: bool = False
     action: str | None = None
@@ -140,6 +144,15 @@ class ReaderMessage(BaseModel):
     answer: str | None = None
     selected_snippets: list[str] = []
     warmup: list[dict] = []
+
+    @field_validator("rank", mode="before")
+    @classmethod
+    def _tolerant_rank(cls, value):
+        try:
+            rank = int(value)
+        except (TypeError, ValueError):
+            return None
+        return rank if 1 <= rank <= 100 else None
 
     @field_validator("page", mode="before")
     @classmethod
@@ -250,6 +263,13 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
         # Dernière question corrigée et ce qu'elle a produit (effet mesuré sur
         # les jauges, carte créée) : ce que « Question incorrecte » efface.
         "last_evaluated": None,
+        # Intensif (lot G) : l'unité dont la question attend sa réponse, les
+        # réponses fausses par unité (« Je bloque » après INTENSIVE_STUCK_AFTER),
+        # et les plafonds de séance (G6).
+        "intensive_unit": None,
+        "intensive_attempts": {},
+        "gauge_answers": 0,
+        "auto_cards": 0,
         "session_id": None,
         # Historique [{question, answer}] (6 derniers), RÉHYDRATÉ depuis la base
         # plus bas : ces échanges étaient déjà persistés et jamais relus, si bien
@@ -846,6 +866,16 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
             except Exception:
                 tick_failed("décision")
 
+    def _intensive_event(unit: tuple[int, int], status: str) -> dict:
+        """Valide l'unité et dit au client où en est l'Intensif (appelé hors de
+        la boucle : la validation lit le PDF et la base)."""
+        try:
+            progress = intensive.validate(doc_id, unit[0], unit[1], status)
+        except Exception:
+            logger.debug("Validation Intensif ignorée", exc_info=True)
+            progress = None
+        return {"type": "intensive_progress", "page": unit[0], "rank": unit[1], "status": status, "state": progress}
+
     async def handle(msg: ReaderMessage) -> None:
         """Traite UN message du client. Une exception n'y ferme plus le canal
         (cf. la boucle plus bas) : le lecteur gardait sa page, mais plus de
@@ -964,6 +994,12 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                 return result
 
             result = await loop.run_in_executor(None, _discard)
+            if last.get("intensive") is not None:
+                # Une question fausse ne bloque pas l'Intensif : l'unité passe.
+                if state["intensive_unit"] == last["intensive"]:
+                    state["intensive_unit"] = None
+                event = await loop.run_in_executor(None, _intensive_event, last["intensive"], "valid")
+                await out.put(event)
             if last["verdict"] == "incorrect":
                 state["consecutive_incorrect"] = max(0, int(state["consecutive_incorrect"]) - 1)
             if state["qa_history"] and state["qa_history"][-1].get("verdict") == (last["verdict"] or ""):
@@ -1068,6 +1104,36 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                 on_command_success,
                 report_error,
             )
+        elif kind == "intensive_question" and state["reading_mode"].intensive and msg.page and msg.rank:
+            # Intensif : la question de l'unité lue — préparée avec sa page, sinon
+            # préparée tout de suite, à défaut une question de secours sans modèle.
+            # La page suivante se prépare en fond.
+            sid = msg.session_id
+            unit = (int(msg.page), int(msg.rank))
+            await out.put(loading("question"))
+
+            def on_unit_question(result, _unit=unit, _sid=sid) -> None:
+                state["intensive_unit"] = _unit
+                emit_question(result, _unit[0], _sid, gated=False)
+
+            launch(
+                "question",
+                lambda ok, err, _unit=unit: intensive.unit_question(doc_id, _unit[0], _unit[1], ok),
+                on_unit_question,
+                report_error,
+            )
+            await loop.run_in_executor(None, intensive.prepare_page, doc_id, unit[0] + 1)
+        elif kind == "intensive_stuck" and state["reading_mode"].intensive:
+            # « Je bloque », après INTENSIVE_STUCK_AFTER réponses fausses : la page
+            # avance, l'unité est marquée « à revoir ».
+            unit = state["intensive_unit"]
+            if unit is None or state["intensive_attempts"].get(unit, 0) < INTENSIVE_STUCK_AFTER:
+                return
+            state["intensive_unit"] = None
+            state["qa_pending"] = False
+            refresh_busy()
+            event = await loop.run_in_executor(None, _intensive_event, unit, "review")
+            await out.put(event)
         elif kind == "start_qa":
             if not state["reading_mode"].questions:
                 # Mode sans question (Lecture) : « Quiz-moi » n'existe pas.
@@ -1120,7 +1186,10 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                     int(state["consecutive_incorrect"]) + 1 if verdict == "incorrect" else 0
                 )
                 gauge_deltas: dict[str, float] = {}
-                if state["live_gauges"] is not None:
+                mode = state["reading_mode"]
+                capped = mode.gauge_answers_max is not None and state["gauge_answers"] >= mode.gauge_answers_max
+                if state["live_gauges"] is not None and not capped:
+                    state["gauge_answers"] += 1
                     before = state["live_gauges"].values()
                     state["live_gauges"].apply(
                         ev,
@@ -1163,7 +1232,8 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                 # du service. Seule une carte neuve est annoncée. Un mode sans
                 # carte d'office (lot D) n'en crée aucune.
                 card_id = None
-                if state["reading_mode"].auto_flashcards:
+                cards_capped = mode.auto_cards_max is not None and state["auto_cards"] >= mode.auto_cards_max
+                if state["reading_mode"].auto_flashcards and not cards_capped:
                     try:
                         card_id = flashcards_service.create_auto_flashcard(
                             ev.get("flashcard"),
@@ -1175,8 +1245,11 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                     except Exception:  # persistance best-effort
                         logger.debug("Création de la flashcard automatique ignorée", exc_info=True)
                 flashcard_created = card_id is not None
+                if flashcard_created:
+                    state["auto_cards"] += 1
                 card = ev.get("flashcard") if flashcard_created else None
                 state["qa_prepared"] = None
+                unit = state["intensive_unit"]
                 state["last_evaluated"] = {
                     "qid": _qid,
                     "session_id": _sid,
@@ -1185,7 +1258,21 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                     "card_id": card_id,
                     "card": (str(card.get("front") or "").strip(), str(card.get("back") or "").strip()) if card else None,
                     "gating": bool(state["gated"]),
+                    "intensive": unit,
                 }
+                if unit is not None:
+                    # Intensif : une bonne réponse valide l'unité ; une fausse compte
+                    # pour « Je bloque ».
+                    if verdict in ("correct", "partial"):
+                        state["intensive_unit"] = None
+                        push_threadsafe(loop, out, _intensive_event(unit, "valid"))
+                    else:
+                        attempts = state["intensive_attempts"].get(unit, 0) + 1
+                        state["intensive_attempts"][unit] = attempts
+                        push_threadsafe(loop, out, {
+                            "type": "intensive_progress", "page": unit[0], "rank": unit[1],
+                            "attempts": attempts, "can_skip": attempts >= INTENSIVE_STUCK_AFTER,
+                        })
                 # Idée principale présente (correct/partial) -> fin du verrouillage.
                 if verdict in ("correct", "partial"):
                     state["gated"] = False

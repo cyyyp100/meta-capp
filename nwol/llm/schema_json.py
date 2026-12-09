@@ -618,6 +618,52 @@ def parse_flashcard(raw: str | dict) -> dict | None:
     }
 
 
+def parse_intensive_questions(raw: str | dict) -> dict | None:
+    """Les questions d'une page en Intensif : `{rang d'unité: question}`.
+
+    Sortie du modèle : chaque question est validée comme les autres — un QCM
+    dont la bonne réponse n'est aucun choix est écarté, son explication et sa
+    carte bornées (`_qcm_correction`) ; au plus une question ouverte par page,
+    les suivantes sont écartées ; une unité sans question exploitable recevra
+    la question de secours. None si rien d'exploitable."""
+    data = _load_json(raw)
+    if isinstance(data, dict):
+        data = data.get("questions")
+    if not isinstance(data, list):
+        return None
+    questions: dict[int, dict] = {}
+    open_count = 0
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        unit = _int_value(item.get("unit", item.get("rank")))
+        if unit is None or unit < 1 or unit in questions:
+            continue
+        qtype = "qcm" if str(item.get("question_type") or "").strip().lower() == "qcm" else "open"
+        question = _coerce_text(item.get("question"))
+        expected = _coerce_text(item.get("expected_answer"))
+        if not _non_empty_str(question) or not _non_empty_str(expected) or len(question) > 1000:
+            continue
+        choices = [c.strip() for c in _coerce_str_list(item.get("choices", [])) if c.strip()][:4]
+        entry: dict = {
+            "question_type": qtype,
+            "question": repair_common_inline_math_artifacts(question.strip()),
+            "choices": [repair_common_inline_math_artifacts(c) for c in choices],
+            "expected_answer": repair_common_inline_math_artifacts(expected.strip()[:1000]),
+        }
+        if qtype == "qcm":
+            if len(entry["choices"]) < 3 or not resolve_expected_choice(entry["expected_answer"], entry["choices"]):
+                continue
+            entry["explanation"], entry["flashcard"] = _qcm_correction(item)
+        else:
+            if open_count >= 1:
+                continue
+            open_count += 1
+            entry.update(choices=[], explanation="", flashcard=None)
+        questions[unit] = entry
+    return questions or None
+
+
 def parse_selection_flashcards(raw: str | dict) -> list[dict] | None:
     """Les cartes proposées sur une sélection (B8) : 1 à
     `SELECTION_CARD_MAX_CARDS`, chacune validée comme une carte (`parse_flashcard`).

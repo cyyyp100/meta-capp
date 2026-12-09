@@ -1,7 +1,7 @@
 -- Schéma de référence de Meta-Capp — GÉNÉRÉ, ne pas éditer à la main.
 --
 -- Forme réelle d'une base neuve après application des migrations
--- (config.settings.DB_SCHEMA_VERSION = 49).
+-- (config.settings.DB_SCHEMA_VERSION = 50).
 -- Régénérer avec :  python scripts/dump_schema.py
 --
 -- Tables créées par une migration mais sans code lecteur ni écrivain
@@ -152,6 +152,21 @@ CREATE UNIQUE INDEX idx_flashcards_dedup ON flashcards(user_id, dedup_key);
 CREATE INDEX idx_flashcards_due ON flashcards(user_id, due_at);
 CREATE INDEX idx_flashcards_lang ON flashcards(user_id, language);
 CREATE INDEX idx_flashcards_user ON flashcards(user_id);
+CREATE TABLE intensive_documents (
+                   document_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+                   start_page  INTEGER NOT NULL DEFAULT 1,
+                   updated_at  DATETIME NOT NULL DEFAULT (datetime('now'))
+               );
+CREATE TABLE intensive_progress (
+                   document_id  INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                   page         INTEGER NOT NULL,
+                   rank         INTEGER NOT NULL,
+                   status       TEXT NOT NULL CHECK (status IN ('valid', 'review')),
+                   content_hash TEXT,
+                   page_hash    TEXT NOT NULL,
+                   updated_at   DATETIME NOT NULL DEFAULT (datetime('now')),
+                   PRIMARY KEY (document_id, page, rank)
+               );
 CREATE TABLE lang_curriculum (
             id             INTEGER PRIMARY KEY AUTOINCREMENT,
             language       TEXT NOT NULL,
@@ -754,6 +769,13 @@ CREATE TABLE reading_sessions (
     duration_s   INTEGER,
     chapters_completed TEXT
 , analysis TEXT, finalized_at DATETIME, mode TEXT NOT NULL DEFAULT 'etude');
+CREATE TABLE reading_units (
+                   content_hash TEXT NOT NULL,
+                   page         INTEGER NOT NULL,
+                   version      INTEGER NOT NULL,
+                   units_json   TEXT NOT NULL,
+                   PRIMARY KEY (content_hash, page)
+               );
 CREATE TABLE rephrasing (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     question_id       INTEGER REFERENCES questions(id) ON DELETE SET NULL,

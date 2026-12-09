@@ -58,6 +58,7 @@ def catalogue() -> dict:
                 "spontaneous": m.spontaneous,
                 "auto_flashcards": m.auto_flashcards,
                 "submodes": list(m.submodes),
+                "intensive": m.intensive,
             }
             for key, m in READING_MODES.items()
             if key in READING_MODES_VISIBLE
