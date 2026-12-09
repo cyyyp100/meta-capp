@@ -1392,9 +1392,8 @@ READING_MODES["intensif"] = ReadingMode(
     intensive=True, gauge_answers_max=INTENSIVE_GAUGE_ANSWERS_MAX, auto_cards_max=INTENSIVE_AUTO_CARDS_MAX,
 )
 READING_MODE_DEFAULT = "etude"
-# Les modes proposés à l'élève. L'Intensif n'y entre qu'au lot G (étape G9) :
-# tant qu'il n'est pas livré, on ne promet rien.
-READING_MODES_VISIBLE: tuple[str, ...] = ("lecture", "etude")
+# Les modes proposés à l'élève, dans cet ordre (l'Intensif depuis G9).
+READING_MODES_VISIBLE: tuple[str, ...] = ("lecture", "etude", "intensif")
 # Cadence relevée de deux minutes (retour terrain : les questions arrivaient
 # trop serrées, même en coach) — le cooldown global est le temps minimal entre
 # deux interventions, quelle que soit la page.

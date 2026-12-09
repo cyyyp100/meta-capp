@@ -59,7 +59,9 @@ def test_the_definition_is_one_table_of_flags():
     assert not (lecture.entry_sas or lecture.exit_sas or lecture.questions or lecture.spontaneous or lecture.auto_flashcards)
     assert lecture.profile_weight == 0.25 and not lecture.counts_as_session and lecture.submodes == ()
     assert etude.submodes == settings.ASSISTANT_MODES and etude.profile_weight == 1.0
-    assert "intensif" not in settings.READING_MODES_VISIBLE  # caché jusqu'au lot G
+    intensif = settings.READING_MODES["intensif"]
+    assert intensif.intensive and intensif.entry_sas and intensif.exit_sas and not intensif.spontaneous
+    assert settings.READING_MODES_VISIBLE == ("lecture", "etude", "intensif")  # visible depuis G9
 
 
 def test_the_mode_is_one_preference_and_the_catalogue_serves_it(fresh_db, client=None):
@@ -73,8 +75,10 @@ def test_the_mode_is_one_preference_and_the_catalogue_serves_it(fresh_db, client
     assert catalogue["modes"]["lecture"]["questions"] is False
     preferences.update_preferences({"reading_mode": "etude"})
     assert reading_modes.catalogue()["submode"] == "coach"  # mémorisé
+    preferences.update_preferences({"reading_mode": "intensif"})
+    assert reading_modes.catalogue()["modes"]["intensif"]["intensive"] is True
     with pytest.raises(ValueError):
-        preferences.update_preferences({"reading_mode": "intensif"})
+        preferences.update_preferences({"reading_mode": "turbo"})  # un mode inconnu reste refusé
 
 
 def test_a_session_records_its_mode_and_its_changes(fresh_db):

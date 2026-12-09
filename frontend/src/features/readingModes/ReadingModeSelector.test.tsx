@@ -12,8 +12,8 @@ import { ReadingModeSelector } from "./ReadingModeSelector";
 
 const flags = { entry_sas: true, exit_sas: true, questions: true, spontaneous: true, auto_flashcards: true, submodes: [] };
 const catalogue = (current: string): ReadingModesPayload => ({
-  modes: { lecture: { ...flags, questions: false }, etude: flags },
-  visible: ["lecture", "etude"],
+  modes: { lecture: { ...flags, questions: false }, etude: flags, intensif: { ...flags, spontaneous: false, intensive: true } },
+  visible: ["lecture", "etude", "intensif"],
   current,
   submode: "normal",
 });
@@ -42,6 +42,7 @@ describe("ReadingModeSelector", () => {
     await userEvent.click(lecture);
     expect(set).toHaveBeenCalledWith({ reading_mode: "lecture" });
     expect(onChanged).toHaveBeenCalledWith("lecture");
+    expect(screen.getByRole("radio", { name: "Intensif" })).toBeInTheDocument();
   });
 
   it("ne propose rien tant qu'il n'y a qu'un mode", async () => {

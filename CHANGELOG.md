@@ -72,6 +72,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   progress, and weighs little on your profile. *Study*: the full ritual, as
   before. Clikoda's guidance mode (discreet, normal, coach) is remembered from
   one session to the next.
+- **Intensive mode: check your understanding passage by passage.** A third
+  mode, next to Reading and Study. The page is cut into reading units (a
+  paragraph, or a third of the page); what follows the current one is veiled
+  until you answer its question — mostly multiple-choice questions, corrected
+  at once. The questions of a page are prepared while you read the one before;
+  if they are not ready, you get a fill-in-the-blank question at once instead
+  of waiting. After two wrong answers, *I'm stuck* moves on and marks the
+  passage for review. You pick up where you left off, can start at a chapter,
+  and can always go back. A page is validated only this way; if the PDF is
+  replaced, only the pages whose text changed lose their validation.
 - **Share a card, without any server.** A question and its correction, a
   corrected mistake in a language, an exchange with Clikoda or a flashcard
   becomes an image or a PDF drawn on your computer: copy it, or save it in

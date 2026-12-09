@@ -1,16 +1,17 @@
-// features/readingModes/ReadingModeSelector.tsx — Lecture ou Étude, pour toute l'appli (lot D).
+// features/readingModes/ReadingModeSelector.tsx — Lecture, Étude ou Intensif,
+// pour toute l'appli (lots D et G).
 //
-// Deux boutons (les modes proposés par le serveur, dans son ordre), chacun avec
-// son infobulle. Le même composant sert l'en-tête de la bibliothèque et le badge
+// Un bouton par mode proposé par le serveur, dans son ordre, chacun avec son
+// infobulle. Le même composant sert l'en-tête de la bibliothèque et le badge
 // du lecteur : un seul réglage.
-import { BookOpen, GraduationCap } from "lucide-react";
+import { BookOpen, GraduationCap, ListChecks } from "lucide-react";
 
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
 
 import { useReadingModes, useSetReadingMode } from "./useReadingModes";
 
-const ICONS: Record<string, typeof BookOpen> = { lecture: BookOpen, etude: GraduationCap };
+const ICONS: Record<string, typeof BookOpen> = { lecture: BookOpen, etude: GraduationCap, intensif: ListChecks };
 
 export function ReadingModeSelector({ onChanged, compact = false }: { onChanged?: (key: string) => void; compact?: boolean }) {
   const t = useT();
