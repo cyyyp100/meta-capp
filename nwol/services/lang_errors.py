@@ -17,12 +17,26 @@ import logging
 import random
 
 from config.settings import LANG_ERRORS_PER_RUN
-from core.lang_errors import blanked, clean_error
+from core.lang_errors import blanked, clean_error, whole_word_at
 from db import lang_exercises as store
 
 logger = logging.getLogger("services.lang_errors")
 
-__all__ = ["record_errors", "on_writing_ready", "error_items", "add_error_games"]
+__all__ = ["record_errors", "on_writing_ready", "blank_inside_a_word", "error_items", "add_error_games"]
+
+
+def blank_inside_a_word(language: str, sentence: str, original: str) -> bool:
+    """Le trou de cette erreur tomberait-il dans un autre mot ? C'est le cas d'une
+    erreur gardée avant que sa phrase se choisisse au mot entier : « Hola. » pour
+    un « a » fautif donnerait « Hol____. ». Une telle erreur n'est servie nulle
+    part en texte à trous. Le chinois, sans espaces, n'est jamais concerné.
+    Une règle, trois lecteurs : les séances (`error_items`), la page Quiz
+    (services/lang_quiz.py) et « Retrouvailles » (services/lang_reunion.py)."""
+    from services.lang_progress import family
+
+    if not original or not isinstance(sentence, str) or original not in sentence:
+        return False
+    return family(language) != "hanzi" and whole_word_at(sentence, original) < 0
 
 
 def record_errors(profile: dict, language: str, errors: list, text: str, *, source: str,
@@ -89,6 +103,8 @@ def error_items(profile_id: int, *, seed: int, limit: int = LANG_ERRORS_PER_RUN,
     rng = random.Random(seed)
     items = []
     for e in store.list_errors(profile_id, limit=limit):
+        if blank_inside_a_word(e["language"], e["sentence"], e["original"]):
+            continue
         options = [e["correction"], e["original"]]
         rng.shuffle(options)
         items.append({

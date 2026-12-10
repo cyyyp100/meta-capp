@@ -94,6 +94,40 @@ def test_the_sentence_is_the_one_holding_the_error_and_keeps_its_blank():
     assert "es contento" in sentence and rules.BLANK in rules.blanked(sentence, "es contento")
 
 
+def test_the_blank_falls_on_the_whole_word():
+    """Le passage fautif masqué est le mot entier, pas des lettres d'un autre mot ;
+    sans mot entier (le chinois n'a pas d'espaces), la première occurrence."""
+    assert rules.blanked("Mañana a las ocho.", "a") == f"Mañana {rules.BLANK} las ocho."
+    assert rules.blanked("El es y es.", "es") == f"El {rules.BLANK} y es."
+    assert rules.blanked("我是学生", "是") == f"我{rules.BLANK}学生"
+    assert rules.blanked("Rien ici.", "es") == "Rien ici."
+
+
+def test_the_sentence_holds_the_faulty_passage_as_a_whole_word():
+    """« Hola. » contient un « a », mais le « a » fautif est celui de la phrase
+    d'après : la phrase se choisit au mot entier d'abord."""
+    text = "Hola. Mañana a las ocho vamos a cine."
+    assert rules.sentence_of(text, "a") == "Mañana a las ocho vamos a cine."
+    assert rules.sentence_of("我是学生。你好。", "好") == "你好。"  # sans espaces : telle quelle
+    assert rules.whole_word_at("Hola.", "a") == -1
+
+
+def test_an_error_whose_blank_would_fall_inside_a_word_is_not_served(client, fake, clock):
+    """Gardée avant que la phrase se choisisse au mot entier, une erreur (« a »
+    dans « Hola. ») n'est servie ni en séance ni à la page Quiz : son trou
+    tomberait dans un autre mot."""
+    profile = _write(client)
+    store.upsert_error(profile["id"], LANG, original="a", correction="al", explanation="", sentence="Hola.",
+                       error_type="", source="writing", source_id=None)
+    _agreement_error(profile)
+    served = [item["expected"] for item in lang_errors.error_items(profile["id"], seed=1, limit=10)]
+    assert "está" in served and "al" not in served
+    from services import lang_quiz
+
+    questions = [c for c in lang_quiz.candidates(profile, LANG) if c["kind"] == "error_detection"]
+    assert "está" in [q["answer"] for q in questions] and "al" not in [q["answer"] for q in questions]
+
+
 # ── Enregistrement ───────────────────────────────────────────────────────────
 
 

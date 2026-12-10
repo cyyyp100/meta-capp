@@ -28,6 +28,7 @@ from config.settings import LANG_QUIZ_ID_OFFSET, LANG_QUIZ_ID_SPAN, LANG_QUIZ_PO
 from core.answers import normalize_text
 from core.lang_errors import blanked
 from db import lang_exercises as store
+from services.lang_errors import blank_inside_a_word
 from i18n import t_in
 
 logger = logging.getLogger("services.lang_quiz")
@@ -36,12 +37,9 @@ __all__ = ["quiz_items", "stored_question", "on_verdict", "add_counts", "candida
 
 
 def _profile(user_id: int, language: str) -> dict | None:
-    from db import get_connection
+    from db.lang_db import get_lang_profile
 
-    row = get_connection().execute(
-        "SELECT * FROM lang_profiles WHERE user_id=? AND language=?", (user_id, language)
-    ).fetchone()
-    return dict(row) if row else None
+    return get_lang_profile(user_id, language)
 
 
 def _explain(profile: dict) -> str:
@@ -114,6 +112,8 @@ def candidates(profile: dict, language: str) -> list[dict]:
     for e in errors:
         if not _distinct(e["original"], e["correction"]):
             continue  # « Hoy » / « Hoy! » : la correction ne départage pas la ponctuation finale
+        if blank_inside_a_word(language, e["sentence"], e["original"]):
+            continue
         wrong = [e["original"], *_distractors(e["correction"], [f for f in forms_pool if f != e["original"]], rng, 2)]
         choices = _qcm(e["correction"], wrong, rng)
         if choices:
