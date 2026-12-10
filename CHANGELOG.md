@@ -114,6 +114,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   review sessions, as a "right form" game. A mistake you get right moves back
   in the queue; one you miss comes back sooner. Mistakes from writings
   corrected before this version are included.
+- **Reunions: a daily vocabulary challenge, without the model.** Each day, in
+  each language you learn, up to six words you have met — two of them may be
+  your own mistakes — to find again from their meaning, or from the sentence
+  where you went wrong. Each missed try reveals one more letter; a try that is
+  right but for its accents costs nothing, and another word you know with the
+  same meaning counts too. No grid, no streak: a day without it costs nothing.
+  A word you find counts toward learning it; a mistake you miss comes back
+  sooner in your exercises. Nothing is sent anywhere.
 
 ### Changed
 
@@ -122,7 +130,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   well-extracted text goes without it.
 - **Your data gets new fields** (the passage a flashcard comes from, the mode a
   session was read in, the reading units of a page and their validation, your
-  language mistakes kept as exercises). As for every format change, a copy of
+  language mistakes kept as exercises, your daily vocabulary challenges). As for every format change, a copy of
   your data is made first, in `backups/`.
 - **"Discreet" says what it does**: Clikoda never speaks up unprompted, only
   when you ask.

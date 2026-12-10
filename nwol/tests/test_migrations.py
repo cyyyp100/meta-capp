@@ -725,3 +725,40 @@ def test_v51_turns_corrected_writings_into_exercises(fresh_db, monkeypatch):
         conn.execute("DELETE FROM lang_profiles WHERE id=?", (profile,))
     assert conn.execute("SELECT COUNT(*) FROM lang_error_items").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM lang_quiz_items").fetchone()[0] == 0
+
+
+def test_v52_adds_the_daily_reunions_that_follow_their_profile(fresh_db, monkeypatch):
+    """Une base v51 : la migration crée les défis « Retrouvailles », un seul par
+    jour et par langue d'un profil, à l'état borné ; ils partent avec leur profil
+    de langue. Rejouable."""
+    import sqlite3
+
+    from db import get_connection, migrations
+    from db.schema import SCHEMA_SQL, ensure_default_user
+
+    conn = get_connection()
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 51)
+    with conn:
+        conn.executescript(SCHEMA_SQL)
+        migrations.run_migrations(conn)
+        ensure_default_user(conn)
+        profile = conn.execute("INSERT INTO lang_profiles (user_id, language) VALUES (1, 'espagnol')").lastrowid
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 52)
+    with conn:
+        migrations.run_migrations(conn)
+        migrations.run_migrations(conn)  # rejouée : aucune erreur, rien ne change
+    assert _schema_version(conn) == 52
+    insert = "INSERT INTO lang_reunions (profile_id, language, day, words_json) VALUES (?, 'espagnol', ?, '[]')"
+    with conn:
+        conn.execute(insert, (profile, "2026-12-10"))
+    with pytest.raises(sqlite3.IntegrityError):
+        with conn:
+            conn.execute(insert, (profile, "2026-12-10"))  # un seul défi par jour
+    with pytest.raises(sqlite3.IntegrityError):
+        with conn:
+            conn.execute("UPDATE lang_reunions SET status='gagné' WHERE profile_id=?", (profile,))
+    row = conn.execute("SELECT status, progress_json, finished_at FROM lang_reunions").fetchone()
+    assert (row["status"], row["progress_json"], row["finished_at"]) == ("playing", "[]", None)
+    with conn:
+        conn.execute("DELETE FROM lang_profiles WHERE id=?", (profile,))
+    assert conn.execute("SELECT COUNT(*) FROM lang_reunions").fetchone()[0] == 0

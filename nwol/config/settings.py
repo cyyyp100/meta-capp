@@ -1059,6 +1059,31 @@ LANG_QUIZ_ID_OFFSET = 2_000_000
 LANG_QUIZ_ID_SPAN = 1_000_000
 LANG_QUIZ_POOL = 60
 LANG_QUIZ_VOCAB_MAX = 20
+# Lot J — « Retrouvailles », le défi de vocabulaire du jour (services/lang_reunion.py).
+# Chaque jour, par langue, LANG_REUNION_WORDS mots que l'apprenant a rencontrés
+# (lexique) ou mal écrits (au plus LANG_REUNION_ERROR_WORDS de ses erreurs, prises
+# parmi les LANG_REUNION_ERROR_POOL qui ont le plus besoin d'être retravaillées),
+# chacun avec un indice de sens ; pas de défi sous LANG_REUNION_MIN_WORDS mots
+# jouables. Un mot servi ne revient pas avant LANG_REUNION_REPEAT_DAYS jours.
+# LANG_REUNION_ATTEMPTS essais par mot : chaque essai manqué dévoile une lettre,
+# puis le mot. Un mot jouable tient entre LANG_REUNION_MIN_LEN et
+# LANG_REUNION_MAX_LEN lettres ; un autre mot du lexique de même sens est
+# accepté aussi (LANG_REUNION_SYNONYMS_MAX au plus). Une réponse est coupée à
+# LANG_REUNION_ANSWER_MAX_CHARS, un indice (sortie du modèle : sens du lexique,
+# phrase d'une erreur) à LANG_REUNION_HINT_MAX_CHARS. Un défi gardé en base qui
+# dépasse LANG_REUNION_STORED_MAX_CHARS (une sauvegarde restaurée) n'est pas lu.
+LANG_REUNION_WORDS = 6
+LANG_REUNION_ERROR_WORDS = 2
+LANG_REUNION_ERROR_POOL = 40
+LANG_REUNION_MIN_WORDS = 3
+LANG_REUNION_REPEAT_DAYS = 14
+LANG_REUNION_ATTEMPTS = 3
+LANG_REUNION_MIN_LEN = 2
+LANG_REUNION_MAX_LEN = 24
+LANG_REUNION_SYNONYMS_MAX = 4
+LANG_REUNION_ANSWER_MAX_CHARS = 60
+LANG_REUNION_HINT_MAX_CHARS = 200
+LANG_REUNION_STORED_MAX_CHARS = 20_000
 
 # C6 — acquisition (mot, puis signe d'écriture). Un mot est acquis après N
 # reconnaissances (lu au passage 2 sans le toucher, ou bien répondu dans un jeu)
@@ -1310,7 +1335,7 @@ if not getattr(sys, "frozen", False):
     if _db_override:
         DB_PATH = str(Path(_db_override).expanduser().resolve())
 
-DB_SCHEMA_VERSION = 51
+DB_SCHEMA_VERSION = 52
 # Copies de la base prises avant chaque montée de version (db/backups.py), dans
 # `backups/` à côté de la base. Les plus récentes sont gardées, les autres
 # effacées : chacune est un double complet des données de l'élève.

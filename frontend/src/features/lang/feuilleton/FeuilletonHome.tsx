@@ -8,6 +8,10 @@
 // place à ce qui compte — épisodes joués, mots rencontrés, niveau. Aucun
 // compteur de jours : le décompte existe côté serveur, il n'est pas une série.
 //
+// « Retrouvailles », le défi de vocabulaire du jour (lot J), s'ouvre à la place
+// de l'accueil, comme la bibliothèque. Son bouton dit où en est le défi du jour ;
+// désactivé tant que l'apprenant n'a pas rencontré assez de mots, il dit pourquoi.
+//
 // Trois annonces, décidées par le serveur : une correction d'expression écrite
 // arrivée après sa séance (« Ta correction est prête »), les limites du modèle
 // local — un encart masquable, plus une ligne là où la limite se voit
@@ -27,6 +31,7 @@ import { useT } from "../../../i18n";
 import { usePreferences, useSetPreference } from "../../shell/usePreferences";
 import { Library } from "./Library";
 import { ProLine, ProNote } from "./ProNote";
+import { Reunion } from "./Reunion";
 import { btnStyle, ghostBtn, primaryBtn } from "./ui";
 import { WritingFeedback } from "./WritingFeedback";
 
@@ -35,6 +40,7 @@ export function FeuilletonHome({ language, label, rtl }: { language: string; lab
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [library, setLibrary] = useState(false);
+  const [reunion, setReunion] = useState(false);
   const [openWriting, setOpenWriting] = useState(false);
   // Masqué tout de suite au clic ; le réglage s'enregistre en arrière-plan.
   const [noteClosed, setNoteClosed] = useState(false);
@@ -47,6 +53,12 @@ export function FeuilletonHome({ language, label, rtl }: { language: string; lab
     refetchInterval: (q) => (q.state.data?.generating ? 8000 : false),
   });
   const unseen = status?.unseen_writing ?? null;
+  // Le défi du jour : lecture seule, rien n'est créé avant le clic.
+  const { data: today } = useQuery({
+    queryKey: ["feuil", "reunion", "today", language],
+    queryFn: () => api.reunionToday(language),
+    enabled: !!status?.onboarding_done,
+  });
   // Un épisode réservé qui ne s'écrit pas : relancé une fois par langue ouverte.
   const ensured = useRef<string | null>(null);
   const stalled =
@@ -77,6 +89,7 @@ export function FeuilletonHome({ language, label, rtl }: { language: string; lab
     );
   }
   if (library) return <Library language={language} rtl={rtl} onClose={() => setLibrary(false)} />;
+  if (reunion) return <Reunion language={language} onClose={() => setReunion(false)} />;
 
   const go = () =>
     navigate("/lang/episode", { state: { language, label, rtl, onboarding: !status.onboarding_done, sas: status.sas } });
@@ -89,6 +102,15 @@ export function FeuilletonHome({ language, label, rtl }: { language: string; lab
   else if (relecture) main = t("feuil.home.relecture", { n: status.next_episode });
   else if (status.bilan_due) main = t("feuil.home.bilan");
   const hints = status.pro_hints ?? [];
+  const daily = today?.reunion ?? null;
+  const canReunite = !!daily || (!!today && (today.playable ?? 0) >= today.min_words);
+  let reunionLabel = t("feuil.home.reunion");
+  if (daily) {
+    reunionLabel =
+      daily.status === "done"
+        ? t("feuil.home.reunion_done")
+        : t("feuil.home.reunion_progress", { found: daily.found, total: daily.total });
+  }
   // Le palier minuscule a son propre encart, et sa propre clé de masquage : la
   // CONDITION est celle du serveur (`tiny_model`), jamais un nom de modèle.
   const tiny = hints.includes("tiny_model");
@@ -153,6 +175,14 @@ export function FeuilletonHome({ language, label, rtl }: { language: string; lab
             onClick={() => setLibrary(true)}
           >
             {t("feuil.home.library")}
+          </button>
+          <button
+            style={btnStyle(ghostBtn, !canReunite)}
+            disabled={!canReunite}
+            title={today && !canReunite ? t("feuil.home.reunion_unavailable") : undefined}
+            onClick={() => setReunion(true)}
+          >
+            {reunionLabel}
           </button>
         </div>
       )}

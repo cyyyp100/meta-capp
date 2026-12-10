@@ -35,3 +35,10 @@ export const SELECTION_CARD_MAX_CARDS = 3;
  */
 export const LANG_INTERESTS_MAX = 8;
 export const LANG_INTEREST_MAX_CHARS = 40;
+
+/**
+ * « Retrouvailles » (lot J) — copie de `LANG_REUNION_ANSWER_MAX_CHARS`
+ * (`nwol/config/settings.py`), que le serveur applique de toute façon : le
+ * champ de réponse ne prend pas plus.
+ */
+export const LANG_REUNION_ANSWER_MAX_CHARS = 60;

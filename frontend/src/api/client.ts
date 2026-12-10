@@ -12,6 +12,9 @@ import type {
   PlacementItemView,
   PlacementOutcome,
   PointView,
+  ReunionPlay,
+  ReunionToday,
+  ReunionView,
   RunCompletion,
   RunEvent,
   RunPlan,
@@ -463,6 +466,15 @@ export const api = {
     postJSON<{ ops: DiffOp[] }>("/api/lang/compare", { original, typed }),
   feuilletonRewind: (language: string) =>
     postJSON<{ ok: boolean; queued: number }>(`/api/lang/${encodeURIComponent(language)}/rewind`, {}),
+  // « Retrouvailles » (lot J) : le défi de vocabulaire du jour, sans modèle. Le
+  // GET est en lecture seule ; le POST ouvre le défi (le même toute la journée).
+  reunionToday: (language: string) => getJSON<ReunionToday>(`/api/lang/${encodeURIComponent(language)}/reunion`),
+  reunionStart: (language: string) =>
+    postJSON<ReunionView>(`/api/lang/${encodeURIComponent(language)}/reunion`, {}),
+  reunionAnswer: (reunionId: number, index: number, answer: string) =>
+    postJSON<ReunionPlay>(`/api/lang/reunion/${reunionId}/answer`, { index, answer }),
+  reunionPass: (reunionId: number, index: number) =>
+    postJSON<ReunionPlay>(`/api/lang/reunion/${reunionId}/pass`, { index }),
   languageProfile: (language: string) =>
     getJSON<{
       profile: Record<string, unknown>;

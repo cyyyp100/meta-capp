@@ -1,7 +1,7 @@
 -- Schéma de référence de Meta-Capp — GÉNÉRÉ, ne pas éditer à la main.
 --
 -- Forme réelle d'une base neuve après application des migrations
--- (config.settings.DB_SCHEMA_VERSION = 51).
+-- (config.settings.DB_SCHEMA_VERSION = 52).
 -- Régénérer avec :  python scripts/dump_schema.py
 --
 -- Tables créées par une migration mais sans code lecteur ni écrivain
@@ -419,6 +419,18 @@ CREATE TABLE lang_reports (
                    comment    TEXT NOT NULL DEFAULT '',
                    status     TEXT NOT NULL DEFAULT 'ouvert',
                    created_at DATETIME DEFAULT (datetime('now'))
+               );
+CREATE TABLE lang_reunions (
+                   id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id    INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
+                   language      TEXT NOT NULL,
+                   day           TEXT NOT NULL,
+                   words_json    TEXT NOT NULL,
+                   progress_json TEXT NOT NULL DEFAULT '[]',
+                   status        TEXT NOT NULL DEFAULT 'playing' CHECK (status IN ('playing', 'done')),
+                   created_at    DATETIME NOT NULL DEFAULT (datetime('now')),
+                   finished_at   DATETIME,
+                   UNIQUE (profile_id, language, day)
                );
 CREATE TABLE lang_reveal_events (
                    id         INTEGER PRIMARY KEY AUTOINCREMENT,

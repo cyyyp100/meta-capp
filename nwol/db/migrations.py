@@ -272,6 +272,11 @@ def run_migrations(conn) -> None:
         _set_version(conn, 51)
         current = 51
 
+    if current < 52 <= TARGET_SCHEMA_VERSION:
+        _migrate_to_v52(conn)
+        _set_version(conn, 52)
+        current = 52
+
     if current < TARGET_SCHEMA_VERSION:
         _set_version(conn, TARGET_SCHEMA_VERSION)
 
@@ -2352,6 +2357,38 @@ def _migrate_to_v51(conn) -> None:
         if kept:
             logger.info("Migration v51 : %d erreur(s) d'expressions écrites reprise(s) en exercices", kept)
     logger.info("Migration SQLite v51 terminée")
+
+
+def _migrate_to_v52(conn) -> None:
+    """« Retrouvailles », le défi de vocabulaire du jour (lot J).
+
+    Chaque jour, par langue, quelques mots que l'apprenant a rencontrés ou mal
+    écrits, à retrouver depuis un indice de sens. Une table :
+
+    * `lang_reunions` — le défi d'un jour : ses mots (la réponse reste côté
+      serveur : l'interface ne la voit qu'une fois le mot retrouvé ou perdu),
+      les essais, l'état. Un seul par jour et par langue
+      (UNIQUE(profile_id, language, day)). Part avec son profil de langue
+      (ON DELETE CASCADE).
+
+    Rejouable : `CREATE … IF NOT EXISTS`."""
+    logger.info("Migration SQLite v52 démarrée")
+    with conn:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS lang_reunions (
+                   id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id    INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
+                   language      TEXT NOT NULL,
+                   day           TEXT NOT NULL,
+                   words_json    TEXT NOT NULL,
+                   progress_json TEXT NOT NULL DEFAULT '[]',
+                   status        TEXT NOT NULL DEFAULT 'playing' CHECK (status IN ('playing', 'done')),
+                   created_at    DATETIME NOT NULL DEFAULT (datetime('now')),
+                   finished_at   DATETIME,
+                   UNIQUE (profile_id, language, day)
+               )"""
+        )
+    logger.info("Migration SQLite v52 terminée")
 
 
 def _merge_subject(conn, old: str, new: str) -> None:
