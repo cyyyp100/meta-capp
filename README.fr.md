@@ -44,6 +44,7 @@
 
 ## Nouveautés
 
+- **14/12/2026 · v0.3.0** — Modes Lecture, Étude et Intensif ; « Retrouvailles », le défi de vocabulaire du jour ; QCM corrigés sur place et flashcards depuis une sélection ; fenêtre et serveur local durcis.
 - **06/12/2026 · v0.2.8** — Vos données ne sont plus jamais modifiées par une version plus ancienne, et une copie est faite avant chaque mise à jour qui change leur format ; nouveau thème sombre graphite ; les gros PDF s'ouvrent sans attendre.
 - **18/11/2026 · v0.2.7** — Sécurité et maintenance : react-router 7 et des dépendances à jour (moteur PDF, FastAPI, uvicorn, websockets 17).
 - **27/10/2026 · v0.2.5** — Clikoda relit vos flashcards une fois par semaine (rien ne change sans vous) ; le quiz n'attend plus entre deux questions.
