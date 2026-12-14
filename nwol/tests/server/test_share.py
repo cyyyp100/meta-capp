@@ -80,7 +80,12 @@ def test_reveal_shows_only_a_file_this_process_wrote(tmp_path, monkeypatch):
         share.reveal("pas-un-jeton-connu")
     assert opened == []
     share.reveal(saved["token"])
-    assert any(str(tmp_path / saved["name"]) in " ".join(map(str, args)) for args in opened)
+    # macOS et Windows sélectionnent le fichier ; xdg-open (Linux) ne sait
+    # qu'ouvrir son dossier.
+    import sys
+
+    shown = tmp_path if sys.platform.startswith("linux") else tmp_path / saved["name"]
+    assert len(opened) == 1 and str(shown) in " ".join(map(str, opened[0]))
 
 
 @pytest.mark.parametrize("source, ai", [("manual", False), ("selection", False), ("auto", True),
