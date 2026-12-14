@@ -16,8 +16,8 @@ logger = logging.getLogger("pdf_viewer.renderer")
 
 _CACHE_SUBDIR = "page_cache"
 
-# Zoom de la vignette (page 1) affichée sur la page Bibliothèque du front.
-# Doit rester aligné avec le front (Home.tsx : pageImageUrl(id, 1, 0.5)).
+# Zoom de la vignette (page 1) de la Bibliothèque, servie par
+# `/api/library/doc/{id}/thumbnail.png` (`services.library.render_thumbnail`).
 THUMBNAIL_ZOOM = 0.5
 
 

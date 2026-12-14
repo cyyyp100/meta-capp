@@ -28,7 +28,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 
-import { pageImageUrl } from "../../api/client";
+import { thumbnailUrl } from "../../api/client";
 import type { DocumentSummary } from "../../api/types";
 import { useLangStore, useT } from "../../i18n";
 import { subjectName } from "../stats/labels";
@@ -170,7 +170,7 @@ export function DocumentCard({
           </div>
         ) : (
           <img
-            src={pageImageUrl(doc.id, 1, 0.5, doc.content_hash)}
+            src={thumbnailUrl(doc.id, doc.content_hash)}
             alt={doc.title}
             loading="lazy"
             draggable={false}

@@ -1255,6 +1255,12 @@ export interface LangCorrection {
 // `immutable`, et un document relié à une AUTRE version de son fichier
 // (« Localiser… », puis « Relier quand même ») ne doit pas garder l'ancienne
 // image dans le cache du navigateur.
+// Vignette de la bibliothèque : le serveur choisit le zoom et ne la rend
+// jamais pour un document marqué lent (B5).
+export function thumbnailUrl(docId: number, rev?: string | null): string {
+  return `/api/library/doc/${docId}/thumbnail.png?v=${encodeURIComponent(rev ?? "")}${extraTokenParam()}`;
+}
+
 export function pageImageUrl(docId: number, page: number, zoom = 0.4, rev?: string | null): string {
   const version = rev ? `&v=${encodeURIComponent(rev)}` : "";
   return `/api/library/doc/${docId}/page/${page}.png?zoom=${zoom}${version}${extraTokenParam()}`;

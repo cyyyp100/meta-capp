@@ -407,16 +407,30 @@ def hook(doc_id: int, page: int = 1) -> dict:
         return {"hook": ""}
 
 
+@router.get("/doc/{doc_id}/thumbnail.png")
+def thumbnail_image(doc_id: int) -> FileResponse:
+    """Vignette de la bibliothèque : `library.render_thumbnail` décide (B5)."""
+    from pdf_viewer.slow_marks import SlowDocument
+    from services.library import render_thumbnail
+
+    try:
+        path = render_thumbnail(doc_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except SlowDocument:
+        raise HTTPException(status_code=404, detail="pdf_slow", headers={"Cache-Control": "no-store"})
+    if path is None:
+        raise HTTPException(status_code=404, detail="Document introuvable")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "max-age=31536000, immutable"})
+
+
 @router.get("/doc/{doc_id}/page/{page}.png")
 def page_image(doc_id: int, page: int, zoom: float = Query(2.5, ge=0.5, le=6.0)) -> FileResponse:
-    from pdf_viewer.page_renderer import THUMBNAIL_ZOOM
+    """Page demandée par le lecteur : toujours rendue, même un document lent."""
     from pdf_viewer.slow_marks import SlowDocument
 
-    # La vignette de la bibliothèque se demande sans geste de l'élève : jamais
-    # pour un document marqué lent (B5). Le lecteur, lui, rend toujours.
-    thumbnail = page == 1 and zoom == THUMBNAIL_ZOOM
     try:
-        path = render_page(doc_id, page, zoom, skip_if_slow=thumbnail)
+        path = render_page(doc_id, page, zoom)
     except ValueError as exc:
         # Page hors limites : le PDF a pu être réécrit plus court pendant la lecture.
         raise HTTPException(status_code=404, detail=str(exc))

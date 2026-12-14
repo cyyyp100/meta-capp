@@ -38,6 +38,7 @@ from pdf_viewer.chapter_index import build_chapter_index
 from pdf_viewer.page_renderer import clear_page_cache as _clear_page_cache
 from pdf_viewer.page_renderer import clear_reader_cache as _clear_reader_cache
 from pdf_viewer.page_renderer import page_cache_dir as _page_cache_dir
+from pdf_viewer.page_renderer import THUMBNAIL_ZOOM
 from pdf_viewer.page_renderer import render_page as _render_page
 from pdf_viewer.pdf_document import PdfDocument
 from utils.paths import is_unverified, unverified_original
@@ -272,6 +273,13 @@ def render_page(doc_id: int, page: int, zoom: float = 2.5, *, skip_if_slow: bool
     if doc.get("extraction_engine") == "code":
         return None  # Document code : pas d'image (rendu texte côté client).
     return _render_page(_require_file(doc), page, zoom, skip_if_slow=skip_if_slow)
+
+
+def render_thumbnail(doc_id: int) -> str | None:
+    """Vignette de la bibliothèque (page 1). Demandée sans geste de l'élève :
+    jamais rendue pour un document marqué lent (B5, `slow_marks.SlowDocument`).
+    La règle vit ici, pas dans le routeur qui la devinerait du zoom."""
+    return render_page(doc_id, 1, THUMBNAIL_ZOOM, skip_if_slow=True)
 
 
 # Cache du texte de page : {(doc_id, page): (mtime, texte)}, borné, FIFO.

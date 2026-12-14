@@ -22,15 +22,19 @@ def test_a_slow_document_keeps_its_reader_but_loses_its_automatic_thumbnail(clie
     page_renderer.clear_page_cache(path)
     slow_marks.mark(path)
     try:
-        thumbnail = client.get(f"/api/library/doc/{doc_id}/page/1.png?zoom={page_renderer.THUMBNAIL_ZOOM}")
+        thumbnail = client.get(f"/api/library/doc/{doc_id}/thumbnail.png")
         assert thumbnail.status_code == 404
         assert thumbnail.headers["cache-control"] == "no-store"
-        # Le lecteur, ouvert par l'élève, rend toujours la page.
+        # Le lecteur, ouvert par l'élève, rend toujours la page — au zoom de
+        # la vignette aussi : la règle ne se devine plus du zoom.
         assert client.get(f"/api/library/doc/{doc_id}/page/1.png?zoom=2").status_code == 200
+        page_renderer.clear_page_cache(path)
+        reader = client.get(f"/api/library/doc/{doc_id}/page/1.png?zoom={page_renderer.THUMBNAIL_ZOOM}")
+        assert reader.status_code == 200
     finally:
         slow_marks.clear(path)
         page_renderer.clear_page_cache(path)
-    assert client.get(f"/api/library/doc/{doc_id}/page/1.png?zoom={page_renderer.THUMBNAIL_ZOOM}").status_code == 200
+    assert client.get(f"/api/library/doc/{doc_id}/thumbnail.png").status_code == 200
     page_renderer.clear_page_cache(path)
 
 
