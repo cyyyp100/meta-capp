@@ -486,3 +486,24 @@ def test_a_dropped_fatigue_signal_is_rearmed(monkeypatch):
 
     policy.tick()
     assert contexts[-1]["trigger"] == "answer_fatigue"
+
+
+def test_a_decision_returning_after_silence_was_asked_never_happened(monkeypatch):
+    """Relecture de D : une décision partie en Étude, revenue après le passage
+    en Lecture (ou en discret), livrait encore une intervention — parfois une
+    question bloquante — alors que l'élève avait demandé le silence."""
+    spontaneous = [True]
+    policy, _memory, fired, _ctx, _page = make_policy(monkeypatch, cooldown=3600.0)
+    policy._get_spontaneous = lambda: spontaneous[0]
+    in_flight: list = []
+    policy._request_decision = lambda ctx, done: in_flight.append(done)
+
+    policy.tick()
+    assert len(in_flight) == 1
+    spontaneous[0] = False  # passage en Lecture pendant la décision
+    in_flight.pop()({"should_intervene": True, "kind": "ask_question"})
+    assert fired == [] and policy._recent == []
+
+    spontaneous[0] = True
+    policy.tick()  # ni cooldown, ni raison consommés
+    assert len(in_flight) == 1

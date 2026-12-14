@@ -160,12 +160,17 @@ class AssistantInterventionPolicy:
     # ------------------------------------------------------------------
     # Boucle de décision
     # ------------------------------------------------------------------
+    def _silenced(self) -> bool:
+        """Clikoda ne prend pas la parole d'elle-même : sous-mode discret, ou
+        mode de lecture sans intervention spontanée (Lecture, lot D)."""
+        if self._get_mode() == "discret":
+            return True
+        return self._get_spontaneous is not None and not self._get_spontaneous()
+
     def tick(self) -> None:
+        if self._silenced() or self._busy or self._paused or self._pending:
+            return
         mode = self._get_mode()
-        if mode == "discret" or self._busy or self._paused or self._pending:
-            return
-        if self._get_spontaneous is not None and not self._get_spontaneous():
-            return
         if llm_models.economy():
             # Mode économe : Clikoda ne parle que quand on lui parle. Une
             # décision d'intervenir coûte un appel complet (~2 000 tokens lus)
@@ -266,13 +271,15 @@ class AssistantInterventionPolicy:
             logger.debug("Décision d'intervention ignorée (n° %s, attendue n° %s)", seq, self._decision_seq)
             return
         self._pending = False
-        if self._paused or self._busy:
+        if self._paused or self._busy or self._silenced():
             # Décision partie avant la pause, revenue pendant : jetée, et le
             # signal pourra être redonné à la reprise s'il tient toujours.
             # De même si Clikoda est occupée à son retour (l'élève a posé une
             # question, lancé « Quiz-moi », ou une question attend sa réponse) :
-            # livrée, elle tomberait par-dessus. Pour la séance, elle n'a pas
-            # eu lieu — ni cooldown, ni plafond consommés.
+            # livrée, elle tomberait par-dessus. Et si l'élève est passé en
+            # discret ou en Lecture pendant la décision : il a demandé le
+            # silence. Pour la séance, elle n'a pas eu lieu — ni cooldown, ni
+            # plafond consommés.
             self._fired_reasons.discard((trigger_page, reason))
             self._flashcard_prompted, self._due_card, self._fatigue_at_answers = rearm
             return

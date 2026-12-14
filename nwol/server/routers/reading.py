@@ -1052,9 +1052,9 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
             state["reading_mode"] = await loop.run_in_executor(None, reading_modes.current)
             if state["session_id"]:
                 await loop.run_in_executor(None, reading_modes.record, int(state["session_id"]), state["reading_mode"])
-            allowed = state["reading_mode"].submodes
-            if allowed and state["mode"] not in allowed:
-                state["mode"] = ASSISTANT_DEFAULT_MODE
+            # Le sous-mode de Clikoda : celui que le service retient (préférence
+            # mémorisée, permise dans ce mode) — pas une règle refaite ici.
+            state["mode"] = (await loop.run_in_executor(None, reading_modes.submode)) or state["mode"]
             prepare_intensive()
             return
 

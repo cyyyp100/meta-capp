@@ -91,3 +91,32 @@ def test_the_policy_stays_silent_in_reading_mode(monkeypatch):
 
     assert run(True)  # témoin : l'attention basse la fait parler
     assert run(False) == []
+
+
+def test_switching_to_study_restores_the_remembered_submode(client, monkeypatch):
+    """Relecture de D : en passant de Lecture à Étude, le lecteur gardait son
+    sous-mode « normal » au lieu du « discret » mémorisé — l'interface disait
+    que Clikoda se tairait, et elle intervenait."""
+    from db.documents import upsert_document
+    from server.routers import reading
+    from services import preferences
+
+    seen: list = []
+    real_policy = reading.AssistantInterventionPolicy
+
+    def spy_policy(*args, **kwargs):
+        seen.append(kwargs["get_mode"])
+        return real_policy(*args, **kwargs)
+
+    monkeypatch.setattr(reading, "AssistantInterventionPolicy", spy_policy)
+    preferences.update_preferences({"reading_mode": "lecture", "assistant_submode": "discret"})
+    doc_id = upsert_document("/tmp/sous-mode.pdf", "sous-mode.pdf", 5, "pdfium_scroll", False)
+    with client.websocket_connect(f"/api/reader/{doc_id}/stream") as ws:
+        ws.send_json({"type": "start_qa", "page": 1})
+        _receive(ws, "system")  # refusé en Lecture : le lecteur est ouvert, en Lecture
+        assert seen and seen[-1]() == "normal"
+        preferences.update_preferences({"reading_mode": "etude"})
+        ws.send_json({"type": "reading_mode"})
+        ws.send_json({"type": "start_qa", "page": 1})
+        _receive(ws, "loading")
+    assert seen[-1]() == "discret"
