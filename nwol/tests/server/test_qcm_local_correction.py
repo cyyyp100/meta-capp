@@ -154,3 +154,40 @@ def test_the_prepared_correction_is_bounded(monkeypatch):
     assert parsed["flashcard"] is None  # trop longue : écartée, la question reste
     other = parse_question({**raw, "question_type": "open", "choices": []})
     assert other["explanation"] == "" and other["flashcard"] is None
+
+
+def test_flagging_a_wrong_answer_leaves_no_trace_in_the_session_memory(client, monkeypatch):
+    """Relecture de B6–B9 : la mémoire de séance gardait la réponse retirée —
+    une « difficulté » dans la synthèse, une réponse de plus pour la fatigue."""
+    from services.session_memory import SessionMemory
+
+    memories: list = []
+    real_init = SessionMemory.__init__
+
+    def spy_init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        memories.append(self)
+
+    monkeypatch.setattr(SessionMemory, "__init__", spy_init)
+    doc_id, _calls = _setup(client, monkeypatch)
+    with client.websocket_connect(f"/api/reader/{doc_id}/stream") as ws:
+        assert _answer(ws, "Le noyau")["verdict"] == "incorrect"
+        memory = memories[-1]
+        assert memory.answers_count() == 1 and memory.difficulties
+        ws.send_json({"type": "flag_question"})
+        assert _receive(ws, "question_flagged")["removed"] is True
+    assert memory.answers_count() == 0
+    assert not any(d["kind"] == "incorrect_answer" for d in memory.difficulties)
+
+
+def test_the_memory_forgets_only_the_answer_it_is_told():
+    from services.session_memory import SessionMemory
+
+    memory = SessionMemory()
+    memory.on_answer(2, "incorrect", chars=12)
+    memory.on_answer(3, "correct", chars=40)
+    assert memory.forget_last_answer(2, "incorrect") is False  # pas la dernière
+    assert memory.forget_last_answer(3, "correct") is True
+    assert memory.answers_count() == 1
+    assert memory.forget_last_answer(2, "incorrect") is True
+    assert memory.answers_count() == 0 and not memory.difficulties

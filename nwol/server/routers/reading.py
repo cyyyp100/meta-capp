@@ -1017,24 +1017,22 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                 await out.put({"type": "question_flagged", "removed": False, "flashcard_removed": False})
                 return
 
-            def _discard(last=last) -> dict:
-                result = question_flags.discard_question(
-                    last["qid"], document_id=doc_id, session_id=last["session_id"],
-                    card_id=last["card_id"], card=last["card"],
-                )
-                if state["live_gauges"] is not None and last["deltas"]:
-                    state["live_gauges"].revert(last["deltas"])
-                return result
-
-            result = await loop.run_in_executor(None, _discard)
+            result = await loop.run_in_executor(
+                None,
+                lambda: question_flags.undo_answer(
+                    last, document_id=doc_id, gauges=state["live_gauges"], memory=memory,
+                ),
+            )
             if last.get("intensive") is not None:
                 # Une question fausse ne bloque pas l'Intensif : l'unité passe.
                 if state["intensive_unit"] == last["intensive"]:
                     state["intensive_unit"] = None
                 event = await loop.run_in_executor(None, _intensive_event, last["intensive"], "valid")
                 await out.put(event)
-            if last["verdict"] == "incorrect":
-                state["consecutive_incorrect"] = max(0, int(state["consecutive_incorrect"]) - 1)
+            state["consecutive_incorrect"] = int(last.get("streak_before") or 0)
+            if state.get("last_turn") is not None and state["last_turn"].get("kind") == "answer":
+                # L'échange retiré ne revient plus dans les prompts suivants.
+                state["last_turn"] = last.get("turn_before")
             if state["qa_history"] and state["qa_history"][-1].get("verdict") == (last["verdict"] or ""):
                 state["qa_history"].pop()
             if last["gating"] and state["gated"]:
@@ -1224,6 +1222,9 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                 response_time_ms = (
                     int(max(0.0, time.monotonic() - sent_at) * 1000) if sent_at else None
                 )
+                # Notés pour « Question incorrecte », qui les remet tels quels.
+                streak_before = int(state["consecutive_incorrect"])
+                turn_before = state.get("last_turn")
                 state["consecutive_incorrect"] = (
                     int(state["consecutive_incorrect"]) + 1 if verdict == "incorrect" else 0
                 )
@@ -1295,7 +1296,10 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                 state["last_evaluated"] = {
                     "qid": _qid,
                     "session_id": _sid,
+                    "page": _page,
                     "verdict": verdict,
+                    "streak_before": streak_before,
+                    "turn_before": turn_before,
                     "deltas": gauge_deltas,
                     "card_id": card_id,
                     "card": (str(card.get("front") or "").strip(), str(card.get("back") or "").strip()) if card else None,
