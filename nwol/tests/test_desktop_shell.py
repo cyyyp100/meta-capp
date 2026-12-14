@@ -381,6 +381,24 @@ def test_port_held_by_another_program_is_a_clear_error(monkeypatch):
         shell._claim_or_reopen(timeout=0.4)
 
 
+def test_port_messages_follow_the_language(monkeypatch, capsys):
+    """Les messages du port tenu passent par i18n : en anglais, rien de français."""
+    import i18n
+
+    previous = i18n.current_lang()
+    i18n.set_lang("en")
+    try:
+        monkeypatch.setattr(shell, "_claim_port", lambda: None)
+        monkeypatch.setattr(shell, "_api_status", lambda *_a: None)
+        with pytest.raises(RuntimeError, match="held by another program"):
+            shell._claim_or_reopen(timeout=0.4)
+        with pytest.raises(SystemExit):
+            shell._serve_headless()
+        assert "already held" in capsys.readouterr().err
+    finally:
+        i18n.set_lang(previous)
+
+
 @pytest.mark.parametrize("content", ['{"token": "x\\" onload=\\"alert(1)"}', "[1, 2]", "{"])
 def test_a_damaged_instance_file_never_reaches_the_address(tmp_path, monkeypatch, content):
     monkeypatch.setattr(shell, "DB_PATH", str(tmp_path / "nwol.db"))

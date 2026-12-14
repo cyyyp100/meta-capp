@@ -39,6 +39,12 @@ LOGIN_DEFS = "/etc/login.defs"
 # Premier uid d'un compte humain quand `/etc/login.defs` ne le dit pas.
 DEFAULT_UID_MIN = 1000
 ROOT_UID = 0
+# Réponse de `_peer_uid` quand l'autre bout n'est plus tenu par aucun processus
+# (inode 0) : socket en TIME_WAIT ou orpheline après `close()`. Le noyau y
+# imprime un uid qui ne prouve rien — 0 pour une socket en TIME_WAIT — : un
+# autre compte qui écrit sa requête puis ferme aussitôt passerait pour root.
+# Un tel client ne lira jamais la réponse : on refuse.
+ORPHANED = -1
 
 _warned_unknown = False
 
@@ -65,9 +71,9 @@ def _endpoint_keys(ip: str, port: int) -> frozenset[str]:
     return frozenset({f"{v4}:{int(port):04X}", f"{mapped}:{int(port):04X}"})
 
 
-def _rows() -> list[tuple[str, str, str]] | None:
-    """(bout local, bout distant, uid) de chaque socket ; None si aucune table n'est lisible."""
-    rows: list[tuple[str, str, str]] = []
+def _rows() -> list[tuple[str, str, str, str]] | None:
+    """(bout local, bout distant, uid, inode) de chaque socket ; None si aucune table n'est lisible."""
+    rows: list[tuple[str, str, str, str]] = []
     readable = False
     for path in TCP_TABLES:
         try:
@@ -76,8 +82,8 @@ def _rows() -> list[tuple[str, str, str]] | None:
                 next(handle, None)  # en-tête
                 for line in handle:
                     parts = line.split()
-                    if len(parts) > 7:
-                        rows.append((parts[1].upper(), parts[2].upper(), parts[7]))
+                    if len(parts) > 9:
+                        rows.append((parts[1].upper(), parts[2].upper(), parts[7], parts[9]))
         except OSError:
             continue
     return rows if readable else None
@@ -85,7 +91,8 @@ def _rows() -> list[tuple[str, str, str]] | None:
 
 def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | None:
     """uid de la socket à l'AUTRE bout de la connexion `own` ↔ `peer` ; None :
-    on ne peut pas savoir (voir l'en-tête du module)."""
+    on ne peut pas savoir (voir l'en-tête du module) ; `ORPHANED` : ce bout
+    n'est plus tenu par aucun processus, son uid ne vaut rien."""
     if not supported():
         return None
     own_keys, peer_keys = _endpoint_keys(*own), _endpoint_keys(*peer)
@@ -96,11 +103,15 @@ def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | None:
         _warn_unknown("aucune table de sockets lisible")
         return None
     own_seen = False
+    orphaned = False
     peer_uid: int | None = None
-    for local, remote, uid in rows:
+    for local, remote, uid, inode in rows:
         if local in own_keys and remote in peer_keys:
             own_seen = True
         elif local in peer_keys and remote in own_keys:
+            if inode == "0":
+                orphaned = True
+                continue
             try:
                 peer_uid = int(uid)
             except ValueError:
@@ -108,6 +119,8 @@ def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | None:
     if not own_seen:
         _warn_unknown("notre propre socket n'y figure pas")
         return None
+    if peer_uid is None and orphaned:
+        return ORPHANED
     if peer_uid is None:
         _warn_unknown("l'autre bout n'y figure pas (autre machine virtuelle, noyau durci)")
     return peer_uid
@@ -140,7 +153,7 @@ def client_is_trusted(server_end: tuple[str, int], client_end: tuple[str, int]) 
     uid = _peer_uid(server_end, client_end)
     if uid is None:
         return None
-    return uid in (os.getuid(), ROOT_UID)
+    return uid != ORPHANED and uid in (os.getuid(), ROOT_UID)
 
 
 def server_is_trusted(client_end: tuple[str, int], server_end: tuple[str, int]) -> bool | None:
@@ -151,4 +164,6 @@ def server_is_trusted(client_end: tuple[str, int], server_end: tuple[str, int]) 
     uid = _peer_uid(client_end, server_end)
     if uid is None:
         return None
+    if uid == ORPHANED:
+        return False
     return uid in (os.getuid(), ROOT_UID) or uid < uid_min()

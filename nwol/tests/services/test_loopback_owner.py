@@ -41,8 +41,9 @@ def _v4_mapped(ip: str, port: int) -> str:
     return "".join("%08X" % w for w in words) + ":%04X" % port
 
 
-def _row(index: int, local: str, remote: str, uid: int, state: str = "01") -> str:
-    return f"{index:4d}: {local} {remote} {state} 00000000:00000000 00:00000000 00000000 {uid:5d}        0 {4242 + index} 1\n"
+def _row(index: int, local: str, remote: str, uid: int, state: str = "01", inode: int | None = None) -> str:
+    inode = 4242 + index if inode is None else inode
+    return f"{index:4d}: {local} {remote} {state} 00000000:00000000 00:00000000 00000000 {uid:5d}        0 {inode} 1\n"
 
 
 @pytest.fixture
@@ -138,6 +139,42 @@ def test_another_connection_of_the_same_ports_is_not_mistaken(tables):
         _row(2, _v4(*BROWSER), _v4(*SERVER), OTHER),
     ])
     assert loopback_owner.client_is_trusted(SERVER, BROWSER) is False
+
+
+@pytest.mark.parametrize("state, uid", [
+    ("06", 0),      # TIME_WAIT : le noyau imprime uid 0 et inode 0
+    ("05", 0),      # FIN_WAIT2 orphelin, devenu socket de TIME_WAIT
+    ("04", OTHER),  # FIN_WAIT1 orphelin : le vrai uid, mais plus d'inode
+])
+def test_a_client_that_already_closed_is_refused(tables, state, uid):
+    """Un autre compte écrit sa requête (nonce compris) puis ferme aussitôt :
+    son bout passe en TIME_WAIT ou orphelin avant que la garde ne lise la table.
+    L'uid imprimé (0 en TIME_WAIT) ne prouve rien : on refuse, au lieu de le
+    prendre pour root. Un tel client ne lirait pas la réponse de toute façon."""
+    tables([
+        _row(0, _v4(*SERVER), _v4(*BROWSER), ME),
+        _row(1, _v4(*BROWSER), _v4(*SERVER), uid, state=state, inode=0),
+    ])
+    assert loopback_owner.client_is_trusted(SERVER, BROWSER) is False
+
+
+def test_a_live_socket_wins_over_an_old_one_of_the_same_ports(tables):
+    """Une ancienne connexion des mêmes ports encore en TIME_WAIT ne fait pas
+    refuser la nouvelle, tenue par notre compte."""
+    tables([
+        _row(0, _v4(*SERVER), _v4(*BROWSER), ME),
+        _row(1, _v4(*BROWSER), _v4(*SERVER), 0, state="06", inode=0),
+        _row(2, _v4(*BROWSER), _v4(*SERVER), ME),
+    ])
+    assert loopback_owner.client_is_trusted(SERVER, BROWSER) is True
+
+
+def test_an_ollama_socket_without_a_process_is_refused(tables):
+    tables([
+        _row(0, _v4(*CLIENT), _v4(*OLLAMA), ME),
+        _row(1, _v4(*OLLAMA), _v4(*CLIENT), 0, state="06", inode=0),
+    ])
+    assert loopback_owner.server_is_trusted(CLIENT, OLLAMA) is False
 
 
 # ── Ollama : qui a accepté notre connexion ? ────────────────────────────────

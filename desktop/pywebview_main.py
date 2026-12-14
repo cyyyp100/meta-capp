@@ -752,14 +752,8 @@ def _claim_or_reopen(timeout: float = 15.0) -> tuple[socket.socket | None, str |
             break
         time.sleep(0.3)
     if answered:
-        raise RuntimeError(
-            f"Le port {PORT} est occupé par une autre instance de Meta-Capp qu'on ne peut pas "
-            "rouvrir. Ferme-la (ou redémarre l'ordinateur) puis relance."
-        )
-    raise RuntimeError(
-        f"Le port {PORT} est occupé par un autre programme. Ferme-le (ou redémarre "
-        "l'ordinateur) puis relance."
-    )
+        raise RuntimeError(t("desktop.port_taken_instance", port=PORT))
+    raise RuntimeError(t("desktop.port_taken_other", port=PORT))
 
 
 def _import_into_running_instance(path: str, token: str | None) -> int | None:
@@ -996,7 +990,7 @@ def _serve_headless() -> None:
     jamais affiché : un lancement normal rouvre ce serveur."""
     listener = _claim_port()
     if listener is None:
-        message = f"Le port {PORT} est déjà tenu (Meta-Capp tourne déjà ?)."
+        message = t("desktop.port_taken", port=PORT)
         logger.error("%s", message)
         print(message, file=sys.stderr, flush=True)
         sys.exit(1)
