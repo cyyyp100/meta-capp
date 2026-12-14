@@ -1,9 +1,12 @@
 // DatabaseGate.tsx — L'application ne se monte que sur une base qui sert.
 //
-// Deux cas où le serveur refuse la base sans y toucher, et où toute son API
-// répond 503 (nwol/server/database_guard.py) :
+// Les cas où le serveur refuse la base, et où toute son API répond 503
+// (nwol/server/database_guard.py) :
 //   * B1 — elle a été écrite par une version plus récente de Meta-Capp ;
-//   * B2 — elle devait être migrée, mais sa copie de sécurité a échoué.
+//   * B2 — elle devait être migrée, mais sa copie de sécurité a échoué ;
+//   * B3 — une restauration s'est arrêtée en chemin (la base a été remplacée :
+//     ce n'est pas « rien n'a été modifié »). Celui-là arrive en cours de
+//     route : Réglages ▸ Données fait relire l'état (`["database-state"]`).
 // Ici, l'interface le dit, au lieu d'afficher des écrans vides et des erreurs
 // en cascade.
 //
@@ -45,6 +48,7 @@ export function DatabaseGate({ children }: { children: ReactNode }) {
 const TEXTS: Record<Refusal["state"], { title: string; body: string }> = {
   too_new: { title: "dbgate.title", body: "dbgate.too_new_body" },
   backup_failed: { title: "dbgate.backup_failed_title", body: "dbgate.backup_failed_body" },
+  restore_unfinished: { title: "dbgate.restore_unfinished_title", body: "dbgate.restore_unfinished_body" },
   unavailable: { title: "dbgate.unavailable_title", body: "dbgate.unavailable_body" },
 };
 
@@ -53,6 +57,7 @@ function RefusedDatabaseScreen({ refusal }: { refusal: Refusal }) {
   const lang = useLangStore((s) => s.lang);
   const texts = TEXTS[refusal.state] ?? TEXTS.unavailable;
   const tooNew = refusal.state === "too_new" ? refusal : null;
+  const unfinished = refusal.state === "restore_unfinished";
   return (
     <main
       aria-labelledby="database-refused-title"
@@ -92,6 +97,19 @@ function RefusedDatabaseScreen({ refusal }: { refusal: Refusal }) {
               {t("dbgate.details", { found: tooNew.found, supported: tooNew.supported })}
             </p>
           </>
+        )}
+        {/* Restauration inachevée : la copie de sécurité se remet à la main,
+            comme celle d'avant une mise à jour (même FAQ). */}
+        {unfinished && (
+          <a
+            href={ROLLBACK_FAQ_URL[lang]}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="inline-flex items-center gap-1 text-sm font-semibold text-brand-ink underline-offset-2 hover:underline"
+          >
+            {t("dbgate.rollback_link")}
+            <ExternalLink className="size-3.5" aria-hidden />
+          </a>
         )}
       </div>
     </main>

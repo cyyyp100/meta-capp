@@ -8,7 +8,7 @@
 // `onMouseDown preventDefault` : un clic dans la barre ne doit pas effacer la
 // sélection qu'elle va consommer. `toolbarRef` permet au lecteur d'ignorer les
 // mouseup qui viennent d'elle.
-import { Highlighter, MessageSquarePlus, Plus, Square, Strikethrough, Underline } from "lucide-react";
+import { Highlighter, Layers, MessageSquarePlus, Plus, Square, Strikethrough, Underline } from "lucide-react";
 import { motion } from "motion/react";
 import type { Ref } from "react";
 
@@ -71,6 +71,8 @@ interface Props {
   reduceMotion: boolean;
   toolbarRef: Ref<HTMLDivElement>;
   onContext: () => void;
+  /** Des flashcards sur le passage (B8). Absent : pas de bouton (visite guidée). */
+  onFlashcard?: () => void;
   /** Absents (visite guidée) : la barre n'offre que le contexte. */
   annotate?: {
     labels: AnnotationLabel[];
@@ -82,7 +84,7 @@ interface Props {
   };
 }
 
-export function SelectionToolbar({ x, y, rootWidth, reduceMotion, toolbarRef, onContext, annotate }: Props) {
+export function SelectionToolbar({ x, y, rootWidth, reduceMotion, toolbarRef, onContext, onFlashcard, annotate }: Props) {
   const t = useT();
   const lang = useLangStore((s) => s.lang);
   const maxWidth = Math.min(560, rootWidth - 24);
@@ -121,6 +123,12 @@ export function SelectionToolbar({ x, y, rootWidth, reduceMotion, toolbarRef, on
         <Plus className="size-3.5" aria-hidden />
         {t("reader.add_context")}
       </button>
+      {onFlashcard ? (
+        <button type="button" style={button} onClick={onFlashcard}>
+          <Layers className="size-3.5" aria-hidden />
+          {t("reader.selection_flashcard")}
+        </button>
+      ) : null}
       {annotate ? (
         <>
           {separator}

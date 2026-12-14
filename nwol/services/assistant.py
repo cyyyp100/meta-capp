@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Callable
 
-from config import question_types
+from config import question_types, settings
 from config.settings import ASSISTANT_FLASHCARD_POOL, FORCE_QUESTION_TYPE
+from core.answers import resolve_expected_choice, same_text
 from db.answers import get_recurring_struggles
 from db.chapters import get_chapters
 from db.documents import get_document as _get_document
@@ -17,6 +19,7 @@ from db.flashcards import get_due_flashcards, get_related_flashcards
 from db.metacog import ensure_profile
 from db.questions import get_question
 from db.reader_highlights import get_highlight_quotes
+from i18n import t
 from llm.ollama_client import (
     answer_user_question_async,
     evaluate_answer_async,
@@ -26,6 +29,7 @@ from llm.ollama_client import (
     generate_rephrasing_async,
     make_standalone_flashcard_async,
 )
+from llm.schema_json import CRITERIA
 from services import library, llm_models, pdf_rag, selection
 from utils.text import fold
 
@@ -94,8 +98,56 @@ def _page_image_paths(doc_id: int, page: int) -> list[str]:
         return []
     if _served_as_text_blocks(doc_id, page):
         return []
-    path = _safe(lambda: library.render_page(doc_id, page, _ASSISTANT_IMAGE_ZOOM), None)
+    if not _safe(lambda: page_needs_image(doc_id, page), True):
+        return []
+    # Un document marqué lent par PDFium (B5) n'est pas rendu pour le modèle :
+    # le rendu tiendrait le verrou moteur ET la file LLM. Le texte suffit.
+    path = _safe(lambda: library.render_page(doc_id, page, _ASSISTANT_IMAGE_ZOOM, skip_if_slow=True), None)
     return [path] if path else []
+
+
+# Caractères qui signent une formule dans le texte extrait : opérateurs et
+# relations, flèches, lettres grecques, marques combinantes (accents de LaTeX).
+_MATH_CHARS = frozenset("∑∏∫∮√∞≈≠≡≤≥≪≫→←↔⇒⇐⇔↦∈∉∋⊂⊃⊆⊇∪∩∧∨¬∀∃∄∂∇±∓×÷·∘′″‖∥⟨⟩⌊⌋⌈⌉")
+
+
+def _math_char_ratio(text: str) -> float:
+    chars = [c for c in text if not c.isspace()]
+    if not chars:
+        return 0.0
+    math = 0
+    for char in chars:
+        category = unicodedata.category(char)
+        if (
+            char in _MATH_CHARS
+            or category == "Sm"
+            or category.startswith("M")
+            or "\u0370" <= char <= "\u03ff"  # grec
+        ):
+            math += 1
+    return math / len(chars)
+
+
+def page_needs_image(doc_id: int, page: int) -> bool:
+    """L'image de la page aide-t-elle le modèle ? (B6, réglages
+    `PAGE_IMAGE_*`). Oui pour une page avec peu de texte extrait, une figure
+    (images, tracés) ou des formules ; non pour une page de texte, que
+    l'extraction rend fidèlement : la réponse arrive plus vite, sans les ~270
+    tokens de la vision. Dans le doute (page illisible), oui."""
+    text = library.page_text(doc_id, page) or ""
+    if len(text.strip()) < settings.PAGE_IMAGE_MIN_TEXT_CHARS:
+        return True
+    if _math_char_ratio(text) >= settings.PAGE_IMAGE_MATH_CHAR_RATIO:
+        return True
+    visuals = library.page_visuals(doc_id, page)
+    if not visuals or visuals.get("capped"):
+        return True
+    if visuals.get("image_area_ratio", 0.0) >= settings.PAGE_IMAGE_MIN_FIGURE_AREA:
+        return True
+    if visuals.get("path_count", 0) >= settings.PAGE_IMAGE_MIN_PATHS:
+        return True
+    text_objects = visuals.get("text_objects", 0)
+    return bool(text_objects) and visuals.get("math_font_objects", 0) / text_objects >= settings.PAGE_IMAGE_MATH_FONT_SHARE
 
 
 def _served_as_text_blocks(doc_id: int, page: int) -> bool:
@@ -467,6 +519,7 @@ def evaluate_page_answer(
     question_id: int | None = None,
     history: list[dict] | None = None,
     evaluator: Callable = evaluate_answer_async,
+    prepared: dict | None = None,
 ) -> None:
     """Corrige une réponse : verdict objectif quand il existe, LLM sinon.
 
@@ -475,11 +528,18 @@ def evaluate_page_answer(
     les voyant, au lieu de redéduire la vérité du paragraphe. Ensuite, quand la
     correction ne demande aucun jugement — un QCM, une remise en ordre — le
     verdict est calculé ici et s'impose : le LLM ne garde que le commentaire,
-    les signaux et les surlignages."""
+    les signaux et les surlignages.
+
+    `prepared` : l'explication et la carte écrites avec la question (B7). Un QCM
+    qui les a est corrigé ici, tout de suite, sans aucun appel au modèle."""
     stored = _stored_question(question_id)
     expected_answer = str(stored.get("answer") or "").strip()
     choices = stored.get("choices") or []
     qtype = question_type or str(stored.get("question_type") or "")
+    local = _local_qcm_evaluation(qtype, answer, expected_answer, choices, prepared)
+    if local is not None:
+        on_success(local)
+        return
 
     question_block: dict = {"question": question, "question_type": qtype}
     if expected_answer:
@@ -528,6 +588,41 @@ def evaluate_page_answer(
     evaluator(context, _settled, on_error)
 
 
+def _local_qcm_evaluation(
+    question_type: str, answer: str, expected_answer: str, choices: list[str], prepared: dict | None
+) -> dict | None:
+    """La correction d'un QCM sans le modèle (B7), ou None s'il faut le modèle.
+
+    Le verdict est certain (`objective_verdict`) ; le commentaire est
+    l'explication écrite avec la question, précédée de la bonne réponse quand
+    l'élève s'est trompé ; la carte proposée suit la politique habituelle des
+    cartes automatiques. Les jauges bougent par le verdict seul (signaux nuls) :
+    c'est lui qui porte la cible de chaque jauge (`metacog.gauges`)."""
+    explanation = str((prepared or {}).get("explanation") or "").strip()
+    if question_type != "qcm" or not explanation:
+        return None
+    verdict = objective_verdict(question_type, answer, expected_answer, choices)
+    if not verdict:
+        return None
+    feedback = explanation
+    if verdict == "incorrect":
+        right = resolve_expected_choice(expected_answer, choices)
+        feedback = f"{t('qa.right_choice_was', answer=right)} {explanation}"
+    return {
+        "verdict": verdict,
+        "feedback": feedback,
+        "completion": "",
+        "hint": "",
+        "metacog_signals": dict.fromkeys(CRITERIA, 0.0),
+        "curiosity_signals": {},
+        "creativity_signals": {},
+        "answer_to_user_question": None,
+        "flashcard": (prepared or {}).get("flashcard"),
+        "highlights": [],
+        "corrected_locally": True,
+    }
+
+
 def _stored_question(question_id: int | None) -> dict:
     if question_id is None:
         return {}
@@ -543,10 +638,10 @@ def objective_verdict(
     On ne tranche que là où il n'y a rien à juger — et seulement si la réponse
     attendue est bien reliable aux propositions stockées."""
     if question_type == "qcm":
-        expected = _resolve_expected_choice(expected_answer, choices)
+        expected = resolve_expected_choice(expected_answer, choices)
         if not expected:
             return ""
-        return "correct" if _same_text(answer, expected) else "incorrect"
+        return "correct" if same_text(answer, expected) else "incorrect"
     if question_type == "ordering":
         steps = [str(c).strip() for c in choices if str(c).strip()]
         if len(steps) < 2:
@@ -561,28 +656,6 @@ def objective_verdict(
     return ""
 
 
-def _resolve_expected_choice(expected_answer: str, choices: list[str]) -> str:
-    """La bonne proposition, telle qu'elle figure dans `choices`.
-
-    Le LLM désigne parfois la réponse par sa lettre ("B"), parfois en la recopiant
-    avec sa puce ("B) 12 m/s"). Si rien ne se rattache aux propositions, on
-    renonce au verdict objectif plutôt que de sanctionner à tort."""
-    expected = (expected_answer or "").strip()
-    if not expected or not choices:
-        return ""
-    for choice in choices:
-        if _same_text(choice, expected):
-            return str(choice)
-    letter = expected.rstrip(").").strip()
-    if len(letter) == 1 and letter.isalpha():
-        index = ord(letter.upper()) - ord("A")
-        if 0 <= index < len(choices):
-            return str(choices[index])
-    normalized = _normalize_text(expected)
-    matches = [c for c in choices if _normalize_text(str(c)) and _normalize_text(str(c)) in normalized]
-    return str(matches[0]) if len(matches) == 1 else ""
-
-
 def _parse_ordered_steps(answer: str, steps: list[str]) -> list[str] | None:
     """Séquence répondue, ramenée aux étapes connues ("1. Poser…" -> "Poser…")."""
     lines = [re.sub(r"^\s*\d+\s*[.)\-]\s*", "", line).strip() for line in (answer or "").splitlines()]
@@ -591,7 +664,7 @@ def _parse_ordered_steps(answer: str, steps: list[str]) -> list[str] | None:
         return None
     resolved: list[str] = []
     for line in lines:
-        match = next((s for s in steps if _same_text(s, line)), "")
+        match = next((s for s in steps if same_text(s, line)), "")
         if not match:
             return None
         resolved.append(match)
@@ -604,14 +677,6 @@ def _is_adjacent_swap(given: list[str], expected: list[str]) -> bool:
         return False
     first, second = wrong
     return given[first] == expected[second] and given[second] == expected[first]
-
-
-def _normalize_text(value: str) -> str:
-    return " ".join((value or "").split()).strip(" .;:!?").casefold()
-
-
-def _same_text(left: str, right: str) -> bool:
-    return bool(_normalize_text(left)) and _normalize_text(left) == _normalize_text(right)
 
 
 def build_intervention_context(
@@ -661,6 +726,26 @@ def build_intervention_context(
         "answer_lengths": [int(n) for n in (answer_lengths or [])],
         "user_highlights": _safe(lambda: get_highlight_quotes(doc_id, page=page), []),
     }
+
+
+def propose_selection_cards(
+    doc_id: int,
+    quote: str,
+    on_success: Callable[[list[dict]], None],
+    on_error: Callable[[str], None],
+    *,
+    generator: Callable | None = None,
+) -> None:
+    """« Clikoda propose » sur une sélection (B8) : une à trois cartes, que
+    l'élève relit et modifie avant de les garder. Rien n'est enregistré ici."""
+    from llm.ollama_client import make_selection_flashcards_async
+
+    doc = _safe(lambda: _get_document(doc_id), None) or {}
+    context = {
+        "quote": (quote or "")[: settings.SELECTION_CARD_QUOTE_MAX_CHARS],
+        "doc_title": str(doc.get("title") or doc.get("filename") or ""),
+    }
+    (generator or make_selection_flashcards_async)(context, on_success, on_error)
 
 
 def make_flashcard(

@@ -8,6 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "../../api/client";
 import type { SessionMetrics } from "../../api/types";
 import { AutoGrowTextarea } from "../../components/AutoGrowTextarea";
+import { MathText } from "../../components/MathText";
 import { useT } from "../../i18n";
 import { WhyButton } from "../science/WhyButton";
 import { formatDuration } from "./duration";
@@ -161,7 +162,7 @@ export function ExitSas({
                   <Skeleton className="h-3.5 w-[60%]" />
                 </div>
               ) : (
-                shownAnalysis?.analysis
+                <MathText text={shownAnalysis?.analysis ?? ""} />
               )}
             </div>
           </div>
@@ -246,7 +247,7 @@ function Reflection({
   return (
     <div>
       <label className="text-[13px] font-semibold" htmlFor={`reflection-${index}`}>
-        {question}
+        <MathText text={question} />
       </label>
       <AutoGrowTextarea
         id={`reflection-${index}`}

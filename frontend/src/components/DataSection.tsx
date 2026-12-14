@@ -23,8 +23,10 @@ import {
 } from "@/components/ui/dialog";
 
 import { api, ApiError } from "../api/client";
+import { queryClient } from "../api/queryClient";
 import { useT } from "../i18n";
 import { Card } from "./Card";
+import { withLaunchToken } from "../api/security";
 
 /** Mot de confirmation exigé par le serveur (`routers/data.py`), non traduit. */
 const PURGE_WORD = "EFFACER";
@@ -68,6 +70,12 @@ export function DataSection() {
       // d'un fichier invalide.
       const key = e instanceof ApiError && e.code ? RESTORE_REFUSALS.get(e.code) : undefined;
       toast.error(t(key ?? "data.import_error"));
+      // La base a été remplacée puis la restauration s'est arrêtée : le
+      // serveur la refuse désormais. L'écran de refus doit le dire maintenant,
+      // pas au prochain lancement (`DatabaseGate` ne relit l'état qu'à la demande).
+      if (e instanceof ApiError && e.code === "backup_not_recovered") {
+        void queryClient.invalidateQueries({ queryKey: ["database-state"] });
+      }
     }
   }
 
@@ -92,9 +100,9 @@ export function DataSection() {
       <p className="m-0 mb-3 text-[13px] text-muted-foreground">{t("data.subtitle")}</p>
 
       <div className="flex flex-wrap gap-2.5">
-        {/* <a> plutôt que fetch : le cookie de session part avec, le navigateur télécharge. */}
+        {/* <a> plutôt que fetch : le navigateur télécharge ; le nonce va dans l'adresse (B4). */}
         <Button asChild variant="secondary" size="sm">
-          <a href="/api/data/export" download>
+          <a href={withLaunchToken("/api/data/export")} download>
             <Download className="size-4" aria-hidden />
             {t("data.export")}
           </a>
@@ -106,7 +114,7 @@ export function DataSection() {
         </Button>
 
         <Button asChild variant="secondary" size="sm">
-          <a href="/api/data/export-logs" download>
+          <a href={withLaunchToken("/api/data/export-logs")} download>
             <Download className="size-4" aria-hidden />
             {t("data.export_logs")}
           </a>

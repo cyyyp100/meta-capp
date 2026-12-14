@@ -18,7 +18,16 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from config.settings import LLM_ECONOMY_AUTO, LLM_ECONOMY_CHOICES, LLM_MODEL_AUTO, LLM_MODEL_CHOICES
+from config.settings import (
+    ASSISTANT_DEFAULT_MODE,
+    ASSISTANT_MODES,
+    LLM_ECONOMY_AUTO,
+    LLM_ECONOMY_CHOICES,
+    LLM_MODEL_AUTO,
+    LLM_MODEL_CHOICES,
+    READING_MODE_DEFAULT,
+    READING_MODES_VISIBLE,
+)
 from db.app_settings import get_settings, set_setting
 
 logger = logging.getLogger("services.preferences")
@@ -71,6 +80,13 @@ PREFERENCES: dict[str, Pref] = {
     # aux cartes. Une énumération et non un nombre libre : aucun réglage n'est
     # du texte libre (cf. `Pref`).
     "entry_sas_s": Pref("entry_sas_s", "60", choices=("30", "60", "120", "180", "300")),
+    # Mode de lecture, réglé une fois pour toute l'appli (en-tête de la
+    # bibliothèque, badge du lecteur) : ce que vit chaque séance, défini dans
+    # config/settings.READING_MODES. Seuls les modes proposés sont admis.
+    "reading_mode": Pref("reading_mode", READING_MODE_DEFAULT, choices=READING_MODES_VISIBLE),
+    # Sous-mode de Clikoda (discret, normal, coach), en Étude : mémorisé, il
+    # repartait sur « normal » à chaque ouverture du lecteur.
+    "assistant_submode": Pref("assistant_submode", ASSISTANT_DEFAULT_MODE, choices=ASSISTANT_MODES),
     # L'encart de l'accueil d'une langue qui dit les limites du modèle local et
     # ce que va plus loin la version Pro : masqué une fois pour toutes quand
     # l'apprenant le ferme. Texte statique : aucun appel, rien de bloqué.

@@ -56,8 +56,12 @@ export function FlipCard({
         transition={{ duration: 0.45, ease: [0.33, 1, 0.68, 1] }}
         style={{ minHeight, transformStyle: "preserve-3d" }}
       >
-        {/* Le contenu se contre-tourne, sinon il s'afficherait en miroir. */}
-        <div style={{ transform: reduce ? undefined : flipped ? "rotateX(180deg)" : undefined }}>
+        {/* Le contenu se contre-tourne, sinon il s'afficherait en miroir. Il reste
+            dans la carte : une formule sans coupure possible y défile au lieu de déborder. */}
+        <div
+          className="w-full min-w-0 overflow-x-auto py-1"
+          style={{ transform: reduce ? undefined : flipped ? "rotateX(180deg)" : undefined }}
+        >
           <div className="mb-4 text-xs font-bold tracking-wide text-muted-foreground">
             {flipped ? t("flash.a") : t("flash.q")}
           </div>

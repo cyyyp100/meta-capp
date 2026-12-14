@@ -3,7 +3,8 @@
 // arbitraires, son texte est une entrée non fiable.
 import { describe, expect, it } from "vitest";
 
-import { renderMathToHtml, splitMath } from "./renderMath";
+import { MATH_FORMULA_MAX_CHARS } from "../../config/limits";
+import { renderMathToHtml, splitInlineText, splitMath, texIsRenderable } from "./renderMath";
 
 describe("renderMathToHtml — anti-XSS", () => {
   it("échappe le HTML hors formules", () => {
@@ -106,5 +107,106 @@ describe("renderMathToHtml — formules", () => {
     const html = renderMathToHtml("5$ et 10$");
     expect(html).not.toContain("katex");
     expect(html).toBe("5$ et 10$");
+  });
+});
+
+// Une phrase entière dans un seul `$…$`, la prose en `\text{…}` (carte 47 de la
+// base de dev) : KaTeX ne la coupait qu'après `=` ou `+`, elle débordait de la carte.
+describe("splitInlineText — la prose d'une formule en ligne redevient du texte", () => {
+  it("sort les \\text{…} de premier niveau", () => {
+    expect(splitInlineText("u_{n+2} \\text{ est estimé par } \\frac{5}{3}^{n}")).toEqual([
+      { kind: "tex", value: "u_{n+2} " },
+      { kind: "text", value: " est estimé par " },
+      { kind: "tex", value: " \\frac{5}{3}^{n}" },
+    ]);
+  });
+
+  it("laisse un \\text en indice, en exposant, en argument ou imbriqué", () => {
+    for (const tex of ["x_\\text{max}", "x^{\\text{eff}}", "\\frac{\\text{a}}{b}", "\\text{a $b$}", "\\text{\\textbf{a}}"]) {
+      expect(splitInlineText(tex).every((p) => p.kind === "tex")).toBe(true);
+    }
+  });
+
+  it("rend la prose en texte échappé, sans KaTeX autour", () => {
+    const html = renderMathToHtml("$u_n \\text{ croît & <b>vite</b> à 50\\% }$.");
+    expect(html.match(/class="katex"/g)?.length).toBe(1);
+    expect(html).toContain(" croît &amp; &lt;b&gt;vite&lt;/b&gt; à 50% ");
+    expect(html).not.toContain("<b>");
+  });
+
+  it("garde un \\text en bloc dans KaTeX", () => {
+    const html = renderMathToHtml("$$a \\text{ et } b$$");
+    expect(html.match(/class="katex"/g)?.length).toBe(1);
+  });
+});
+
+// B5 : une formule hostile (recopiée d'un PDF par le modèle, ou venue d'une
+// sauvegarde restaurée) ne gèle plus la fenêtre. Mesuré avant : 2,4 s pour
+// 16 étages de macros qui doublent leur argument, ×4 par étage.
+describe("renderTex — formules hostiles", () => {
+  function doublingChain(levels: number): string {
+    const name = (i: number) =>
+      "m" + String.fromCharCode(97 + Math.floor(i / 26)) + String.fromCharCode(97 + (i % 26));
+    let tex = "";
+    for (let i = 0; i < levels; i++) tex += `\\def\\${name(i)}#1{\\${name(i + 1)}{#1#1}}`;
+    return `$${tex}\\def\\${name(levels)}#1{#1}\\${name(0)}{x}$`;
+  }
+
+  it("n'exécute aucune définition de macro, et rend vite", () => {
+    const start = performance.now();
+    const out = renderMathToHtml(doublingChain(18));
+    expect(performance.now() - start).toBeLessThan(200);
+    expect(out).not.toContain("katex");
+    expect(out).toContain("\\def");
+  });
+
+  it("refuse chaque forme de définition, garde les macros de KaTeX", () => {
+    const definitions = [
+      "\\gdef\\a{x}\\a",
+      "\\edef\\a{x}",
+      "\\xdef\\a{x}",
+      "\\let\\a=x",
+      "\\futurelet\\a",
+      "\\global\\def\\a{x}",
+      "\\long\\def\\a{x}",
+      "\\newcommand{\\a}{x}",
+      "\\renewcommand{\\a}{x}",
+      "\\providecommand{\\a}{x}",
+    ];
+    for (const tex of definitions) expect(texIsRenderable(tex)).toBe(false);
+    for (const tex of ["\\left( x \\right)", "\\longrightarrow", "\\iff", "\\defaultvalue", "x \\leq \\lim_{n}"]) {
+      expect(texIsRenderable(tex)).toBe(true);
+    }
+    expect(renderMathToHtml("$\\left( \\frac{a}{b} \\right) \\iff c$")).toContain("katex");
+  });
+
+  it("affiche telle qu'écrite une formule trop longue", () => {
+    const long = "x+".repeat(MATH_FORMULA_MAX_CHARS) + "x";
+    const out = renderMathToHtml(`$${long}$`);
+    expect(out).not.toContain("katex");
+    expect(out.startsWith("$x+x+")).toBe(true);
+  });
+
+  it("découpe en temps linéaire un texte plein de délimiteurs sans fermeture", () => {
+    const hostile = "\\(\n".repeat(20000) + "\\)";
+    const start = performance.now();
+    const segments = splitMath(hostile);
+    expect(performance.now() - start).toBeLessThan(300);
+    expect(segments.every((s) => s.kind === "text")).toBe(true);
+    const t0 = performance.now();
+    splitMath("\\[ a ".repeat(5000));
+    splitMath("$$ x ".repeat(5000));
+    expect(performance.now() - t0).toBeLessThan(300);
+  });
+
+  it("garde le découpage d'avant", () => {
+    expect(splitMath("a \\(x\\) b \\(y\nz\\) c \\[u\nv\\] $$w$$")).toEqual([
+      { kind: "text", value: "a ", raw: "a " },
+      { kind: "inline", value: "x", raw: "\\(x\\)" },
+      { kind: "text", value: " b \\(y\nz\\) c ", raw: " b \\(y\nz\\) c " },
+      { kind: "display", value: "u\nv", raw: "\\[u\nv\\]" },
+      { kind: "text", value: " ", raw: " " },
+      { kind: "display", value: "w", raw: "$$w$$" },
+    ]);
   });
 });

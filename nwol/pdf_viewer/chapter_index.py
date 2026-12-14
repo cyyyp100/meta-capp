@@ -11,6 +11,7 @@ import logging
 import re
 from collections import Counter
 
+from config import settings
 from config.settings import DEFAULT_PAGES_PER_CHAPTER
 from core.document import normalize_chapter_list
 from pdf_viewer.pdf_document import PdfDocument
@@ -54,27 +55,42 @@ def build_chapter_index(pdf_path: str) -> list[dict]:
     Plus aucun écran de sélection : l'index sert à estimer le chapitre courant
     pendant le scroll libre et à contextualiser le LLM.
     Renvoie des dicts ``{title, page_start, page_end, toc_level}``.
+
+    Le PDF vient de son auteur (B5) : le verrou PDFium n'est tenu que pour LIRE
+    (sommaire, puis tailles de police par lots de `PDFIUM_BATCH_PAGES` pages,
+    comme l'index de recherche), jamais pendant le tri et le dédoublonnage ; les
+    candidats sont plafonnés (`PDF_TOC_MAX_ENTRIES`, `CHAPTER_MAX_CANDIDATES`).
     """
-    doc = PdfDocument(pdf_path)
-    doc.open()
-    try:
+    with PdfDocument(pdf_path) as doc:
         page_count = doc.page_count()
         toc = doc.toc()
-        if toc:
-            chapters = _chapters_from_toc(toc, page_count)
-            if chapters:
-                logger.info("Chapitres via sommaire natif : %d", len(chapters))
-                return chapters
-
-        chapters = _chapters_from_font_size(doc, page_count)
-        if len(chapters) >= 3:
-            logger.info("Chapitres via taille de police : %d", len(chapters))
+    if toc:
+        chapters = _chapters_from_toc(toc, page_count)
+        if chapters:
+            logger.info("Chapitres via sommaire natif : %d", len(chapters))
             return chapters
-    finally:
-        doc.close()
+
+    chapters = _chapters_from_lines(_line_sizes(pdf_path, page_count), page_count)
+    if len(chapters) >= 3:
+        logger.info("Chapitres via taille de police : %d", len(chapters))
+        return chapters
 
     logger.info("Aucun titre détecté → pseudo-chapitres (%d pages)", DEFAULT_PAGES_PER_CHAPTER)
     return _pseudo_chapters(page_count)
+
+
+def _line_sizes(pdf_path: str, page_count: int) -> list[tuple[str, float, int]]:
+    """(texte, taille, page) de chaque ligne, lus par lots qui relâchent le
+    verrou PDFium entre eux : une page demandée par le lecteur pendant l'import
+    d'un manuel passe entre deux lots."""
+    lines: list[tuple[str, float, int]] = []
+    batch = max(1, int(settings.PDFIUM_BATCH_PAGES))
+    for start in range(1, page_count + 1, batch):
+        with PdfDocument(pdf_path) as doc:
+            for page in range(start, min(start + batch, page_count + 1)):
+                for text, size in doc.line_sizes(page):
+                    lines.append((text, round(size, 1), page))
+    return lines
 
 
 def _chapters_from_toc(toc: list[dict], page_count: int) -> list[dict]:
@@ -86,20 +102,14 @@ def _chapters_from_toc(toc: list[dict], page_count: int) -> list[dict]:
     return normalize_chapter_list(raw, page_count)
 
 
-def _chapters_from_font_size(doc: PdfDocument, page_count: int) -> list[dict]:
-    """Détecte les titres comme les lignes nettement plus grandes que le corps."""
-    lines: list[tuple[str, float, int]] = []  # (texte, taille, page)
-    size_counter: Counter[float] = Counter()
-    for page in range(1, page_count + 1):
-        for text, size in doc.line_sizes(page):
-            rounded = round(size, 1)
-            lines.append((text, rounded, page))
-            # Le corps de texte = lignes « longues » (paragraphes).
-            if len(text) >= 24:
-                size_counter[rounded] += 1
+def _chapters_from_lines(lines: list[tuple[str, float, int]], page_count: int) -> list[dict]:
+    """Détecte les titres comme les lignes nettement plus grandes que le corps.
 
+    `lines` : (texte, taille arrondie, page), dans l'ordre du document."""
     if not lines:
         return []
+    # Le corps de texte = lignes « longues » (paragraphes).
+    size_counter: Counter[float] = Counter(size for text, size, _page in lines if len(text) >= 24)
 
     body_size = size_counter.most_common(1)[0][0] if size_counter else (
         Counter(round(size, 1) for _t, size, _p in lines).most_common(1)[0][0]
@@ -113,6 +123,8 @@ def _chapters_from_font_size(doc: PdfDocument, page_count: int) -> list[dict]:
         if not _looks_like_heading(text, page):
             continue
         candidates.append((text, size, page))
+        if len(candidates) >= settings.CHAPTER_MAX_CANDIDATES:
+            break
 
     if len(candidates) < 3:
         return []

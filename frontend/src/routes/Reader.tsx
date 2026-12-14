@@ -17,9 +17,13 @@ import {
   type NotebookTarget,
 } from "../features/reader/annotations/NotebookDrawer";
 import { labelColor, labelName } from "../features/reader/annotations/palette";
+import { SelectionCardsDialog, type SelectionForCards } from "../features/reader/annotations/SelectionCardsDialog";
+import { IntensiveBar } from "../features/intensive/IntensiveBar";
+import { ReadingModeSelector } from "../features/readingModes/ReadingModeSelector";
+import { FULL_MODE, READING_MODES_KEY, useCurrentReadingMode } from "../features/readingModes/useReadingModes";
 import { loadToolPrefs, saveToolPrefs, SelectionToolbar } from "../features/reader/annotations/SelectionToolbar";
 import { useAnnotations } from "../features/reader/annotations/useAnnotations";
-import { ClikodaPanel, type QaMask } from "../features/reader/ClikodaPanel";
+import { ClikodaPanel, type IntensiveProgressEvent, type QaMask } from "../features/reader/ClikodaPanel";
 import { DEMO_METRICS, DEMO_REFLECTION_KEYS, type DemoBeat } from "../features/reader/demoScript";
 import { BlockPages } from "../features/reader/BlockPages";
 import { FindBar } from "../features/reader/find/FindBar";
@@ -66,6 +70,9 @@ const ZONE_SIDE_INSET = 24;
 // Durée d'un défilement décidé par le lecteur (cadrage animé de la zone) : le
 // garde-fou du plancher le laisse finir au lieu de le ramener en arrière.
 const PROGRAMMATIC_SCROLL_MS = 800;
+// Intensif : tant que le serveur cherche la prochaine unité (longue suite de
+// pages sans texte, découpée par morceaux), l'état est redemandé à ce rythme.
+const INTENSIVE_SEARCH_POLL_MS = 1500;
 // Marge au-dessus de la première page : la barre d'outils flotte là. Une page
 // amenée en haut de la vue (ouverture sur le marque-page) garde cette marge.
 const COLUMN_PAD_TOP = 70;
@@ -175,6 +182,9 @@ export function Reader() {
   const [exit, setExit] = useState<{ sessionId: number; metrics: SessionMetrics | null } | null>(null);
   const [showPostExitRest, setShowPostExitRest] = useState(false);
   const [entered, setEntered] = useState(false);
+  // Mode de lecture (lot D) : ce que vit la séance, lu par drapeaux. La visite
+  // guidée garde le rituel complet, qu'elle explique pas à pas.
+  const readingMode = useCurrentReadingMode();
   // Le rythme de la révision éclair, remis à Clikoda à l'entrée en lecture.
   const [warmup, setWarmup] = useState<WarmUpTiming[]>([]);
   // 0 = pas encore monté ; la vraie valeur est posée par l'effet de démarrage de session.
@@ -263,13 +273,14 @@ export function Reader() {
   // (`onContextConsumed`) — la question suivante part sans eux.
   const [contextChips, setContextChips] = useState<{ id: number; page: number; text: string }[]>([]);
   // Question automatique bloquante : la lecture ne descend plus sous la page-contexte.
-  const [locked, setLocked] = useState(false);
-  const [lockedPage, setLockedPage] = useState(1);
+  // (Le verrou effectif, `locked`, y ajoute celui de l'Intensif : voir plus bas.)
+  const [questionLocked, setLocked] = useState(false);
+  const [questionLockedPage, setLockedPage] = useState(1);
   // Zone précise visée par la question en cours (boîte en points PDF) : on la
   // cadre ENTIÈRE à l'écran et on l'encadre d'un liseré, jusqu'à ce que la
   // carte se referme. Elle vient d'une citation retrouvée sur la page
   // (même chemin que le masque et les surlignages : api.searchPage).
-  const [zone, setZone] = useState<{ page: number; rect: number[] } | null>(null);
+  const [questionZone, setZone] = useState<{ page: number; rect: number[] } | null>(null);
   // Plancher de la question bloquante : le scrollTop qui cadre sa zone (à
   // défaut, le haut de la page bloquée). Au-dessus, on peut remonter relire ;
   // en dessous, on ne descend pas. null hors verrou.
@@ -430,6 +441,15 @@ export function Reader() {
     setSelection(null);
   }
 
+  // Des flashcards sur le passage sélectionné (B8) : la fenêtre garde le
+  // passage et sa page, la sélection, elle, s'efface.
+  const [cardsSelection, setCardsSelection] = useState<SelectionForCards | null>(null);
+  function cardsFromSelection() {
+    if (!selection) return;
+    setCardsSelection({ docId: id, page: selection.page, text: selection.text });
+    clearSelection();
+  }
+
   function removeContextChip(chipId: number) {
     setContextChips((prev) => prev.filter((c) => c.id !== chipId));
   }
@@ -458,6 +478,80 @@ export function Reader() {
   // les deux effets qu'elle gardait : ouverture d'une vraie session et d'un
   // WebSocket — sur un document qui vient d'être supprimé.
   const [demo] = useState(() => useTour.getState().demoDocId === id);
+  const modeFlags = demo ? FULL_MODE : readingMode.flags;
+
+  // ── Mode Intensif (lot G) ──────────────────────────────────────────────
+  // L'état vient du serveur (services/intensive.py) : unité en cours, page
+  // débloquée, progression. Le lecteur cadre l'unité, verrouille la suite et la
+  // voile ; Clikoda pose la question de l'unité quand l'élève l'a lue.
+  const intensiveOn = !demo && Boolean(modeFlags.intensive) && entered && !isCode;
+  const intensiveQuery = useQuery({
+    queryKey: ["intensive", id],
+    queryFn: () => api.intensiveState(id),
+    enabled: intensiveOn,
+    // Une longue suite de pages sans texte se découpe en plusieurs appels.
+    refetchInterval: (query) => (query.state.data?.searching ? INTENSIVE_SEARCH_POLL_MS : false),
+  });
+  const intensiveState = intensiveOn ? intensiveQuery.data : undefined;
+  const intensiveCurrent = intensiveState?.current ?? null;
+  const intensiveUnits = useQuery({
+    queryKey: ["intensive-units", id, intensiveCurrent?.page ?? 0],
+    queryFn: () => api.intensiveUnits(id, intensiveCurrent?.page ?? 1),
+    enabled: intensiveOn && intensiveCurrent != null,
+  });
+  const currentUnit = intensiveUnits.data?.units.find((u) => u.rank === intensiveCurrent?.rank) ?? null;
+  // Le verrou du lecteur : celui d'une question bloquante, ou celui de
+  // l'Intensif — l'unité en cours est cadrée et fait plancher, la suite est
+  // voilée. Dérivé de l'état du serveur, jamais recopié dans celui des questions.
+  const unitZone = useMemo(
+    () => (intensiveOn && intensiveCurrent && currentUnit ? { page: intensiveCurrent.page, rect: currentUnit.rect } : null),
+    [intensiveOn, intensiveCurrent, currentUnit],
+  );
+  const locked = questionLocked || unitZone !== null;
+  const lockedPage = unitZone ? unitZone.page : questionLockedPage;
+  const zone = unitZone ?? questionZone;
+  const [intensiveControls, setIntensiveControls] = useState<{ ask: (page: number, rank: number) => void; stuck: () => void } | null>(null);
+  const handleIntensiveReady = useCallback(
+    (controls: { ask: (page: number, rank: number) => void; stuck: () => void } | null) => setIntensiveControls(() => controls),
+    [],
+  );
+  const [canSkip, setCanSkip] = useState(false);
+  const [intensiveBusy, setIntensiveBusy] = useState(false);
+  const handleIntensiveProgress = useCallback(
+    (event: IntensiveProgressEvent) => {
+      // Tout événement rend le bouton « J'ai lu ce passage » : la question est
+      // arrivée, a échoué, ou la réponse est corrigée.
+      setIntensiveBusy(false);
+      if (event.error) {
+        toast.error(t("intensive.not_saved"));
+        void queryClient.invalidateQueries({ queryKey: ["intensive", id] });
+      } else if (event.status) {
+        setCanSkip(false);
+        toast.success(t(event.status === "review" ? "intensive.review" : "intensive.validated"));
+        void queryClient.invalidateQueries({ queryKey: ["intensive", id] });
+        void queryClient.invalidateQueries({ queryKey: ["intensive-units", id] });
+      } else if (event.can_skip !== undefined) {
+        setCanSkip(event.can_skip);
+      }
+    },
+    [id, queryClient, t],
+  );
+  /** Le voile de l'Intensif sur la page `n` : ce qui suit l'unité en cours. Un
+   *  même tableau par page tant que l'unité ne change pas (PdfPage est mémoïsé). */
+  const pageSizes = data?.page_sizes_pts;
+  const intensiveVeil = useMemo(() => {
+    const cache = new Map<number, number[]>();
+    return (n: number): number[] | null => {
+      if (!unitZone || n < unitZone.page) return null;
+      let veil = cache.get(n);
+      if (!veil) {
+        const [w, h] = (pageSizes ?? [])[n - 1] ?? [595, 842];
+        veil = n === unitZone.page ? [0, Math.min(h, unitZone.rect[3] + 3), w, h] : [0, 0, w, h];
+        cache.set(n, veil);
+      }
+      return veil;
+    };
+  }, [unitZone, pageSizes]);
   const setTourControls = useTour((s) => s.setControls);
   // Chapitre lecture de la visite : la vue ne bouge plus. Défilement, molette et
   // glissé horizontal sont neutralisés — la découpe du voile est calculée à
@@ -1183,20 +1277,31 @@ export function Reader() {
     if (!Number.isFinite(id) || demo) return;
     startTimeRef.current = Date.now();
     let cancelled = false;
-    api
-      .startSession(id)
-      .then((r) => {
+    // Le mode de lecture est lu avec l'ouverture de la séance (le serveur l'y
+    // note au même moment) : un mode sans sas d'entrée (Lecture) entre
+    // directement en lecture.
+    Promise.all([
+      api.startSession(id),
+      queryClient.fetchQuery({ queryKey: READING_MODES_KEY, queryFn: api.readingModes }).catch(() => null),
+    ])
+      .then(([r, modes]) => {
         // Parti avant la réponse : la session n'a pas eu lieu, on l'efface.
         if (leftRef.current) {
           api.abandonSession(r.session_id).catch(() => {});
           return;
         }
-        if (!cancelled) setSessionId(r.session_id);
+        if (cancelled) return;
+        setSessionId(r.session_id);
+        if (modes && !(modes.modes[modes.current] ?? FULL_MODE).entry_sas) {
+          setWarmup([]);
+          setEntered(true);
+        }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, demo]);
 
   // Charge les mots (calque de texte) de la page dominante et de ses voisines,
@@ -1642,6 +1747,18 @@ export function Reader() {
     const pausedMs = pausedMsRef.current + (pause ? now - pause.startedAt : 0);
     const duration = Math.max(0, Math.round((now - startTimeRef.current - pausedMs) / 1000));
     setPause(null);
+    if (!modeFlags.exit_sas) {
+      // Mode sans sas de sortie (Lecture) : la séance se clôt et se finalise
+      // sans réflexion ni bilan — elle compte dans le temps de lecture, la
+      // série et « Ma progression », à son poids.
+      api
+        .endSession(sessionId, duration)
+        .then(() => api.finalizeSession(sessionId, [], []))
+        .then(() => toast.success(t("reader.session_saved")))
+        .catch(() => toast.error(t("reader.session_save_error")))
+        .finally(() => navigate("/"));
+      return;
+    }
     setExit({ sessionId, metrics: null });
     api
       .endSession(sessionId, duration)
@@ -1791,6 +1908,7 @@ export function Reader() {
                   highlights={highlightsByPage[n]}
                   zoneRect={zone && zone.page === n ? zone.rect : null}
                   mask={maskByPage[n]}
+                  veil={intensiveVeil(n)}
                   words={wordsByPage[n]}
                   saved={savedByPage[n] ?? NO_SAVED}
                   findHits={findVisible ? findHitsByPage[n] ?? NO_HITS : NO_HITS}
@@ -1844,6 +1962,7 @@ export function Reader() {
             </ToolbarIconButton>
           </>
         )}
+        {demo ? null : <ReadingModeSelector compact />}
         {findVisible ? (
           <FindBar
             query={find.query}
@@ -1913,6 +2032,33 @@ export function Reader() {
           Motion réécrit `transform` dès qu'il anime `y` : un centrage en
           `translateX(-50%)` inline disparaissait. La barre se centre par la
           valeur `x` de Motion, les bandeaux par un conteneur flex. */}
+      {intensiveState ? (
+        <div style={{ ...topNoticeArea, top: 60 }}>
+          <IntensiveBar
+            state={intensiveState}
+            chapters={(data?.chapters ?? []).map((c) => ({ title: String(c.title), page_start: Number(c.page_start) || 1 }))}
+            canSkip={canSkip}
+            busy={intensiveBusy}
+            onAsk={() => {
+              if (!intensiveCurrent || !intensiveControls) return;
+              setIntensiveBusy(true);
+              intensiveControls.ask(intensiveCurrent.page, intensiveCurrent.rank);
+            }}
+            onSkip={() => intensiveControls?.stuck()}
+            onStartAt={(page) => {
+              api
+                .intensiveStart(id, page)
+                .then((next) => {
+                  setCanSkip(false);
+                  queryClient.setQueryData(["intensive", id], next);
+                  void queryClient.invalidateQueries({ queryKey: ["intensive-units", id] });
+                })
+                .catch(() => toast.error(t("intensive.start_error")));
+            }}
+          />
+        </div>
+      ) : null}
+      <SelectionCardsDialog selection={cardsSelection} onClose={() => setCardsSelection(null)} />
       <AnimatePresence>
         {selection && (
           <SelectionToolbar
@@ -1922,6 +2068,7 @@ export function Reader() {
             reduceMotion={Boolean(reduceMotion)}
             toolbarRef={toolbarRef}
             onContext={addSelectionToContext}
+            onFlashcard={demo ? undefined : cardsFromSelection}
             annotate={
               demo
                 ? undefined
@@ -1960,7 +2107,7 @@ export function Reader() {
           sous Clikoda. */}
       <div style={topNoticeArea}>
         <AnimatePresence>
-          {locked && (
+          {questionLocked && (
             <motion.div
               data-testid="gated-banner"
               initial={reduceMotion ? false : { opacity: 0, y: -8 }}
@@ -2000,10 +2147,12 @@ export function Reader() {
         paused={pause}
         onPauseRequest={(minutes) => startPause("suggested", minutes)}
         onDemoReady={handleDemoReady}
+        onIntensiveReady={handleIntensiveReady}
+        onIntensiveProgress={handleIntensiveProgress}
         onDockChange={setClikodaDock}
       />
 
-      {data && !entered && (
+      {data && !entered && (demo || readingMode.loaded) && modeFlags.entry_sas && (
         <EntrySas
           source={{ kind: "document", docId: id, page: openPage ?? 1 }}
           title={data.title}

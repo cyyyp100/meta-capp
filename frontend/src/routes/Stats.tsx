@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import type { SubjectEntry } from "../api/types";
 import { Card } from "../components/Card";
+import { MathText } from "../components/MathText";
 import { EvolutionPanel } from "../features/stats/EvolutionPanel";
 import { RadarPanel } from "../features/stats/RadarPanel";
 import { scoreColor, scoreInk, subjectName } from "../features/stats/labels";
@@ -90,7 +91,9 @@ export function Stats() {
       {data.general_analysis ? (
         <Card style={{ marginBottom: "var(--space-lg)" }}>
           <SectionTitle>{t("stats.analysis_title")}</SectionTitle>
-          <p style={{ fontSize: 15, lineHeight: 1.6, color: "var(--text)", margin: 0 }}>{data.general_analysis}</p>
+          <p style={{ fontSize: 15, lineHeight: 1.6, color: "var(--text)", margin: 0 }}>
+            <MathText text={data.general_analysis} />
+          </p>
         </Card>
       ) : null}
 

@@ -1,11 +1,21 @@
 # server/routers/lang.py — Module Langues (profil, séances, feuilleton).
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from typing import Annotated
 
-from config.settings import LANG_CORRECTION_MAX_CHARS, LANG_NAME_MAX_CHARS, LANG_WRITING_MAX_CHARS
-from services import lang_hook, lang_runs, lang_writing
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field, StringConstraints
+
+from config.settings import (
+    LANG_CORRECTION_MAX_CHARS,
+    LANG_INTEREST_REQUEST_MAX_CHARS,
+    LANG_INTERESTS_REQUEST_MAX,
+    LANG_NAME_MAX_CHARS,
+    LANG_REUNION_ANSWER_MAX_CHARS,
+    LANG_REUNION_WORDS,
+    LANG_WRITING_MAX_CHARS,
+)
+from services import lang_hook, lang_reunion, lang_runs, lang_writing
 from services.lang import (
     complete_lesson,
     correct_attempt,
@@ -147,7 +157,11 @@ def placement_skip_route(body: LessonBody) -> dict:
 # La logique vit dans services/lang_runs.py ; ici, seulement la forme HTTP.
 
 class OnboardingBody(BaseModel):
-    interests: list[str] = Field(default_factory=list, max_length=12)
+    # Saisie de l'élève, envoyée au modèle : bornée ici, puis coupée, dédoublonnée
+    # et plafonnée par le service (`lang_runs.clean_interests`, B9).
+    interests: list[Annotated[str, StringConstraints(max_length=LANG_INTEREST_REQUEST_MAX_CHARS)]] = Field(
+        default_factory=list, max_length=LANG_INTERESTS_REQUEST_MAX
+    )
     has_studied: bool = False
 
 
@@ -308,3 +322,51 @@ def feuilleton_compare(body: CompareBody) -> dict:
 def feuilleton_rewind(language: str) -> dict:
     """§ 14.2 : l'apprenant accepte de relire les derniers épisodes."""
     return _call(lang_runs.accept_rewind, language)
+
+
+# ── « Retrouvailles », le défi de vocabulaire du jour (lot J) ────────────────
+# La logique vit dans services/lang_reunion.py : ici, seulement la forme HTTP.
+
+class ReunionAnswerBody(BaseModel):
+    # Le service coupe à LANG_REUNION_ANSWER_MAX_CHARS ; ici, seulement un
+    # garde-fou contre une requête démesurée.
+    index: int = Field(ge=0, lt=LANG_REUNION_WORDS)
+    answer: str = Field(min_length=1, max_length=LANG_REUNION_ANSWER_MAX_CHARS * 4)
+
+
+class ReunionPassBody(BaseModel):
+    index: int = Field(ge=0, lt=LANG_REUNION_WORDS)
+
+
+_REUNION_STATUS = {"language": 404, "reunion": 404, "few_words": 409, "resolved": 409, "index": 400, "empty": 400}
+
+
+def _reunion(fn, *args):
+    try:
+        return fn(*args)
+    except lang_reunion.ReunionError as exc:
+        raise HTTPException(status_code=_REUNION_STATUS.get(exc.code, 400), detail=exc.code) from exc
+
+
+@router.get("/{language}/reunion")
+def reunion_today(language: str) -> dict:
+    """Le défi du jour s'il a commencé ; sinon, combien de mots il aurait. Lecture seule."""
+    return _reunion(lang_reunion.today, language)
+
+
+@router.post("/{language}/reunion")
+def reunion_start(language: str) -> dict:
+    """Ouvre le défi du jour (le même s'il existe déjà)."""
+    return _reunion(lang_reunion.start, language)
+
+
+@router.post("/reunion/{reunion_id}/answer")
+def reunion_answer(reunion_id: int, body: ReunionAnswerBody) -> dict:
+    """Un essai sur un mot : retrouvé, presque, déjà essayé, manqué ou perdu."""
+    return _reunion(lang_reunion.answer, reunion_id, body.index, body.answer)
+
+
+@router.post("/reunion/{reunion_id}/pass")
+def reunion_pass(reunion_id: int, body: ReunionPassBody) -> dict:
+    """« Je ne sais pas » : le mot se dévoile, compté perdu."""
+    return _reunion(lang_reunion.give_up, reunion_id, body.index)

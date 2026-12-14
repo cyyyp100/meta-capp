@@ -67,7 +67,7 @@ from metacog.gauges import (
 )
 from metacog.profile import compute_alpha, compute_confidence, update_profile
 from metacog.reflection import fallback_meta_cognition_analysis, pick_reflection_question
-from services import llm_models, session_memory, warmup
+from services import llm_models, reading_modes, session_memory, warmup
 from services.pause import summarize as summarize_pauses
 
 logger = logging.getLogger("services.session")
@@ -274,6 +274,21 @@ class LiveGauges:
     def snapshot(self) -> dict[str, float]:
         return snapshot(self._gauges)
 
+    def values(self) -> dict[str, float]:
+        """Valeurs exactes des jauges (non arrondies) : de quoi mesurer l'effet
+        d'une réponse, pour pouvoir l'annuler (`revert`)."""
+        return {criterion: gauge.value for criterion, gauge in self._gauges.items()}
+
+    def revert(self, deltas: dict[str, float]) -> dict[str, float]:
+        """Annule l'effet mesuré d'une réponse (« Question incorrecte », B7) : chaque
+        jauge recule de ce que la réponse lui avait fait gagner ou perdre."""
+        for criterion, delta in (deltas or {}).items():
+            gauge = self._gauges.get(criterion)
+            if gauge is not None and delta:
+                gauge.apply_delta(-float(delta))
+        self._record()
+        return self.snapshot()
+
     def _record(self) -> None:
         if self.session_id is None:
             return
@@ -284,7 +299,11 @@ class LiveGauges:
 
 
 def start_session(doc_id: int, user_id: int = DEFAULT_USER_ID) -> dict:
-    return {"session_id": _start_session(doc_id, user_id)}
+    """Ouvre une séance de lecture dans le mode réglé (lot D) : il est noté à
+    l'ouverture, et le lecteur le renvoie à chaque changement."""
+    session_id = _start_session(doc_id, user_id)
+    _safe(lambda: reading_modes.record(session_id), None)
+    return {"session_id": session_id}
 
 
 def end_session(session_id: int, duration_s: int | None = None) -> dict:
@@ -581,6 +600,22 @@ def _session_kind(session_id: int | None, practice: dict | None) -> str:
     return "reading" if session_id is not None else ""
 
 
+def _weight_and_count(session_id: int | None, practice: dict | None, kind: str | None) -> tuple[float, bool]:
+    """Le poids de la séance sur le profil, et si elle compte dans `sessions_count`.
+
+    Une lecture pèse selon son mode (au temps passé dans chacun,
+    `reading_modes.session_weight`) ; une séance de pratique selon sa catégorie,
+    et elle compte toujours."""
+    category = kind or _session_kind(session_id, practice)
+    if category == "reading" and session_id is not None and practice is None:
+        weight, counts = _safe(
+            lambda: reading_modes.session_weight(int(session_id)),
+            (_kind_weight("reading"), True),
+        )
+        return max(0.0, min(1.0, float(weight))), bool(counts)
+    return _kind_weight(category), True
+
+
 def _kind_weight(kind: str) -> float:
     """Poids de la catégorie dans l'évolution du profil (`PROFILE_SESSION_KIND_WEIGHT`).
 
@@ -694,7 +729,7 @@ def nudge_metacog_profile(
         _safe(lambda: get_practice_session(int(practice_session_id)), None)
         if practice_session_id is not None else None
     )
-    kind_weight = _kind_weight(kind or _session_kind(session_id, practice))
+    kind_weight, counts = _weight_and_count(session_id, practice, kind)
 
     if measures == 0:
         if meta_delta is not None:
@@ -703,6 +738,7 @@ def nudge_metacog_profile(
             updated = update_profile(
                 user_id, {"meta_cognition": meta_target}, session_id,
                 confidence={"meta_cognition": kind_weight}, practice_session_id=practice_session_id,
+                count_session=counts,
             )
             if refresh_analysis:
                 _update_general_analysis(session_id, pairs, metrics, session_gauges or {}, user_id)
@@ -710,7 +746,7 @@ def nudge_metacog_profile(
         # Rien n'a été mesuré : la session a eu lieu (elle compte), mais elle n'a
         # aucune raison de déplacer le profil.
         logger.info("Session %s finalisée sans aucune mesure : profil inchangé", session_id)
-        update_profile_values(user_id, {}, increment_sessions=True)
+        update_profile_values(user_id, {}, increment_sessions=counts)
         if refresh_analysis:
             _update_general_analysis(session_id, pairs, metrics, session_gauges or {}, user_id)
         return {}
@@ -755,6 +791,7 @@ def nudge_metacog_profile(
         updated = update_profile(
             user_id, session_score, session_id,
             confidence=weights, practice_session_id=practice_session_id,
+            count_session=counts,
         )
         new_values: dict[str, float] = {c: float(updated.get(c, 50.0)) for c in CRITERIA}
     else:
@@ -775,7 +812,7 @@ def nudge_metacog_profile(
                 user_id, session_id, criterion, before, after, target, alpha,
                 practice_session_id=practice_session_id,
             )
-        update_profile_values(user_id, new_values, increment_sessions=True)
+        update_profile_values(user_id, new_values, increment_sessions=counts)
 
     # Analyse générale de l'apprenant (best-effort, après le nudge profil).
     if refresh_analysis:

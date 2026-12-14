@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from db import DatabaseUnavailable
 from i18n import t
+from pdf_viewer.engine import PdfiumBusy
 from server import security
 from server.config import APP_VERSION, DEV_ORIGINS, FRONTEND_DIST
 from server.database_guard import DatabaseGuard, database_unavailable
@@ -26,6 +27,7 @@ from server.routers import (
     flashcards,
     health,
     highlights,
+    intensive,
     lang,
     library,
     llm,
@@ -35,6 +37,7 @@ from server.routers import (
     quiz,
     reading,
     session,
+    share,
     shell,
     stats,
     updates,
@@ -46,6 +49,12 @@ logger = logging.getLogger("server")
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    # Garde « autre compte » (Linux, B4) : la table des sockets montre-t-elle nos
+    # connexions ? Sondé AVANT de servir, quand aucun autre compte n'attend son
+    # résultat — sondée au moment d'une attaque, elle pouvait être empêchée.
+    from utils import loopback_owner
+
+    loopback_owner.lists_own_sockets()
     # Initialisation DB (idempotente) au démarrage, comme NWoLApp.__init__.
     from db.schema import initialize_schema
 
@@ -167,6 +176,18 @@ async def _file_missing(request: Request, exc: Exception) -> JSONResponse:
     )
 
 
+async def _pdf_busy(request: Request, exc: Exception) -> JSONResponse:
+    """Verrou PDFium occupé trop longtemps par un autre document (B5,
+    `pdf_viewer/engine.py`) : un état passager. 503 et `Retry-After`, jamais mis
+    en cache ; le lecteur redemande l'image un peu plus tard."""
+    logger.info("PDFium occupé sur %s %s", request.method, request.url.path)
+    return JSONResponse(
+        {"detail": t("library.pdf_busy"), "code": "pdf_busy"},
+        status_code=503,
+        headers={"Retry-After": "2", "Cache-Control": "no-store"},
+    )
+
+
 def _pin_bundle_mime_types() -> None:
     """Types MIME du bundle fixés, et non devinés par la machine.
 
@@ -205,6 +226,7 @@ def create_app() -> FastAPI:
     )
     app.add_exception_handler(Exception, _unhandled_error)
     app.add_exception_handler(DocumentFileMissing, _file_missing)
+    app.add_exception_handler(PdfiumBusy, _pdf_busy)
     app.add_exception_handler(DatabaseUnavailable, database_unavailable)
 
     app.add_middleware(
@@ -224,6 +246,8 @@ def create_app() -> FastAPI:
     app.include_router(health.router, prefix="/api")
     app.include_router(stats.router, prefix="/api")
     app.include_router(flashcards.router, prefix="/api")
+    app.include_router(share.router, prefix="/api")
+    app.include_router(intensive.router, prefix="/api")
     app.include_router(library.router, prefix="/api")
     app.include_router(highlights.router, prefix="/api")
     app.include_router(annotations.router, prefix="/api")

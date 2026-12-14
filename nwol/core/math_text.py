@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import bisect
 import re
+
+from config import settings
 
 
 _FOMAML_META_GRADIENT_SPLIT_RE = re.compile(
@@ -9,10 +12,18 @@ _FOMAML_META_GRADIENT_SPLIT_RE = re.compile(
 _FOMAML_META_GRADIENT_PLAIN_RE = re.compile(
     r"\bg\s*FOMAM\s*L\s*=\s*g\s*k\b"
 )
+# Une suite de variables à indices et exposants hors formule (« x_i^2 y_{j} »).
+# Le corps d'un indice et les lettres d'une variable sont POSSESSIFS (`{1,20}+`,
+# `{1,3}+`) : rendre au moteur une lettre d'un indice pour en faire la variable
+# suivante ne mène jamais à une autre correspondance (la lettre rendue n'est
+# ni `_` ni `^`), mais le moteur essayait toutes ces coupures — « a » + « _bc »×80
+# + « _ . » prenait 1,9 s, et la croissance est en n⁵, GIL tenu : une sortie du
+# modèle de 600 caractères gelait le serveur plusieurs minutes (B5). Mêmes
+# correspondances qu'avant (test différentiel, tests/services/test_math_text_redos.py).
 _SCRIPTED_RUN_RE = re.compile(
     r"(?<![$\\\w])"
     r"("
-    r"(?:[A-Za-z]{1,3}(?:[_^](?:\{[^{}$\n]{1,40}\}|[A-Za-z0-9]{1,20}))+){1,5}"
+    r"(?:[A-Za-z]{1,3}+(?:[_^](?:\{[^{}$\n]{1,40}+\}|[A-Za-z0-9]{1,20}+))+){1,5}"
     r")"
     r"(?![$\w])"
 )
@@ -54,20 +65,36 @@ _PLAIN_SQRT_PAREN_RE = re.compile(
 )
 # Prose word (≥5 chars) followed by OCR-noise superscript ^{N} outside math.
 # Example: "gradients^{4}" → "gradients"  (footnote ref, not math exponent)
+# A match only ever starts at a run of letters, or one letter in when the run
+# follows `$`, `{` or `\` (the second lookbehind group): every later start in
+# the same run reaches the same end, so it fails the same way. Without it, a
+# long word with no `^` was rescanned from each of its letters — quadratic,
+# 250 ms for a 4 000-letter word (B5). Same matches as the plain pattern
+# (differential test, tests/services/test_hostile_inputs.py).
 _PROSE_WORD_OCR_SUPERSCRIPT_RE = re.compile(
-    r"(?<![${\\])([A-Za-z]{5,})\s*\^\{?([1-9][0-9]?)\}?(?![A-Za-z0-9_{])",
+    r"(?<![${\\])(?:(?<![A-Za-z])|(?<=[^A-Za-z][A-Za-z])|(?<=\A[A-Za-z]))"
+    r"([A-Za-z]{5,}+)\s*\^\{?([1-9][0-9]?)\}?(?![A-Za-z0-9_{])",
 )
 # Bare open bracket followed by digit appended to a variable name (no closing ]).
 # Example: "d_k[3"  →  "d_k"  (OCR bracket artifact, not array indexing)
-_VARIABLE_BARE_BRACKET_RE = re.compile(
-    r"([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)?)\[(\d+)(?!\])",
-)
+# The matches of `([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)?)\[(\d+)(?!\])`, found
+# in linear time by `_variable_bare_bracket_matches` (B5).
+_ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]+")
+_FIRST_LETTER_RE = re.compile(r"[A-Za-z]")
+_BARE_BRACKET_TAIL_RE = re.compile(r"(?:_[A-Za-z0-9]+)?\[(\d+)(?!\])")
 
 
 def repair_common_inline_math_artifacts(text: str | None) -> str:
-    """Repair common LLM/OCR math artifacts before persistence or UI rendering."""
+    """Repair common LLM/OCR math artifacts before persistence or UI rendering.
+
+    A text longer than `settings.MATH_REPAIR_MAX_CHARS` is returned as is: the
+    repaired fields (question, choices, expected answer, cards) are a few
+    hundred characters, and several patterns below scan quadratically on a long
+    run of letters (B5)."""
     if not text:
         return ""
+    if len(str(text)) > settings.MATH_REPAIR_MAX_CHARS:
+        return str(text)
 
     repaired = _repair_split_fomaml_meta_gradient(str(text))
     repaired = _repair_undelimited_fomaml_meta_gradient(repaired)
@@ -232,9 +259,51 @@ def _strip_variable_bare_brackets(text: str) -> str:
     """
     return _wrap_matches_outside_math(
         text,
-        _VARIABLE_BARE_BRACKET_RE,
+        _variable_bare_bracket_matches(text),
         lambda match: match.group(1),
     )
+
+
+class _Span:
+    """A match found by hand: `start()`, `end()` and `group(1)` like `re.Match`."""
+
+    __slots__ = ("_start", "_end", "_group")
+
+    def __init__(self, start: int, end: int, group: str) -> None:
+        self._start, self._end, self._group = start, end, group
+
+    def start(self) -> int:
+        return self._start
+
+    def end(self) -> int:
+        return self._end
+
+    def group(self, index: int = 0) -> str:
+        return self._group
+
+
+def _variable_bare_bracket_matches(text: str):
+    """The matches `re.finditer` would give for
+    `([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)?)\[(\d+)(?!\])`, in linear time.
+
+    A match starts at a letter, takes its whole run of letters and digits, then
+    needs the tail (`_x`, `[`, digits) right after the run: whether it matches
+    depends on the run only. So per run, only its first letter from the scan
+    position is tried — the regex engine tried every letter of the run, each
+    rescanning it to its end (quadratic on a long word, B5)."""
+    position = 0
+    for run in _ALNUM_RUN_RE.finditer(text):
+        if run.end() <= position:
+            continue
+        letter = _FIRST_LETTER_RE.search(text, max(run.start(), position), run.end())
+        if letter is None:
+            continue
+        tail = _BARE_BRACKET_TAIL_RE.match(text, run.end())
+        if tail is None:
+            continue
+        bracket = text.index("[", run.end())
+        yield _Span(letter.start(), tail.end(), text[letter.start() : bracket])
+        position = tail.end()
 
 
 def _wrap_plain_sqrt_functions(text: str) -> str:
@@ -248,11 +317,11 @@ def _wrap_plain_sqrt_functions(text: str) -> str:
 
 
 def _wrap_undelimited_script_runs(text: str) -> str:
-    math_ranges = _math_ranges(text)
+    in_math = _math_membership(text)
     parts: list[str] = []
     cursor = 0
     for match in _SCRIPTED_RUN_RE.finditer(text):
-        if any(start <= match.start() < end for start, end in math_ranges):
+        if in_math(match.start()):
             continue
         expression = match.group(1)
         if "@" in expression or _looks_like_false_script_expression(expression):
@@ -264,12 +333,15 @@ def _wrap_undelimited_script_runs(text: str) -> str:
     return "".join(parts)
 
 
-def _wrap_matches_outside_math(text: str, pattern: re.Pattern[str], replacement) -> str:
-    math_ranges = _math_ranges(text)
+def _wrap_matches_outside_math(text: str, pattern, replacement) -> str:
+    """Replace the matches of `pattern` (a compiled regex, or the matches
+    themselves) that do not start inside a formula."""
+    in_math = _math_membership(text)
     parts: list[str] = []
     cursor = 0
-    for match in pattern.finditer(text):
-        if any(start <= match.start() < end for start, end in math_ranges):
+    matches = pattern.finditer(text) if isinstance(pattern, re.Pattern) else pattern
+    for match in matches:
+        if in_math(match.start()):
             continue
         parts.append(text[cursor : match.start()])
         parts.append(replacement(match))
@@ -280,6 +352,20 @@ def _wrap_matches_outside_math(text: str, pattern: re.Pattern[str], replacement)
 
 def _looks_like_false_script_expression(expression: str) -> bool:
     return not bool(re.search(r"[_^](?:\{[^{}$\n]{1,40}\}|[A-Za-z0-9]{1,20})", expression))
+
+
+def _math_membership(text: str):
+    """`in_math(position)`: is it inside one of the text's formulas? The ranges
+    are disjoint and sorted: a binary search, not a scan of every range per
+    match (quadratic with many formulas and many matches, B5)."""
+    ranges = _math_ranges(text)
+    starts = [start for start, _end in ranges]
+
+    def in_math(position: int) -> bool:
+        index = bisect.bisect_right(starts, position) - 1
+        return index >= 0 and position < ranges[index][1]
+
+    return in_math
 
 
 def _is_escaped(text: str, index: int) -> bool:

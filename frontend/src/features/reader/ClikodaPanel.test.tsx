@@ -626,6 +626,40 @@ describe("ClikodaPanel", () => {
     expect(card).not.toHaveTextContent(/partiel|partial/i);
   });
 
+  // Lot D : en mode Lecture, ni « Interroge-moi » ni sélecteur de sous-mode ;
+  // en Étude, le sous-mode gardé est celui qu'on retrouve.
+  it("suit le mode de lecture servi par le serveur", async () => {
+    const flags = { entry_sas: false, exit_sas: false, questions: false, spontaneous: false, auto_flashcards: false, submodes: [] };
+    const spy = vi.spyOn(api, "readingModes").mockResolvedValue({
+      modes: { lecture: flags, etude: { ...flags, questions: true, submodes: ["discret", "normal", "coach"] } },
+      visible: ["lecture", "etude"],
+      current: "lecture",
+      submode: "",
+    });
+    await renderOpenPanel();
+    await screen.findByPlaceholderText(/question sur la page|question about page/i);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /interroge-moi|quiz me/i })).not.toBeInTheDocument());
+    expect(screen.queryByRole("combobox", { name: /mode d'accompagnement|guidance mode/i })).not.toBeInTheDocument();
+    spy.mockRestore();
+  });
+
+  // B7 : « Question incorrecte » retire la dernière question corrigée — encadré
+  // clos ou non — et le dit ; une fois retirée, l'encadré le montre.
+  it("retire la dernière question corrigée sur « Question incorrecte »", async () => {
+    await renderOpenPanel();
+    await playOneQuestion("correct");
+    const flag = await screen.findByTestId("qa-flag");
+    await userEvent.click(flag);
+    const sent = (FakeWebSocket.last?.sent ?? []).map((m) => JSON.parse(m));
+    expect(sent.filter((m) => m.type === "flag_question")).toHaveLength(1);
+    expect(screen.queryByTestId("qa-flag")).not.toBeInTheDocument();
+    expect(screen.getByTestId("qa-card")).toHaveTextContent(/question retirée|question removed/i);
+    await act(async () => {
+      FakeWebSocket.last?.emit({ type: "question_flagged", removed: true, flashcard_removed: true });
+    });
+    expect(screen.getByText(/elle ne compte plus|no longer counts/i)).toBeInTheDocument();
+  });
+
   // La zone visée par la question remonte au lecteur avec sa page, et se
   // retire quand la carte se referme.
   it("transmet la zone de la question au lecteur, puis la retire", async () => {

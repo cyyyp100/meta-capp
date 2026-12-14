@@ -164,7 +164,7 @@ def _checked_import_path(raw: str) -> str:
 
     if not raw or not os.path.isfile(raw):
         raise HTTPException(status_code=400, detail="Fichier introuvable")
-    if not raw.lower().endswith(".pdf") and not code_reader.is_code_file(raw):
+    if not code_reader.is_openable(raw):
         raise HTTPException(status_code=400, detail="Format non pris en charge (PDF ou fichier de code)")
     # S2 : confinement aux dossiers utilisateur (realpath, symlinks résolus).
     if not import_path_allowed(raw):
@@ -181,7 +181,7 @@ async def _receive_upload(request: Request, filename: str) -> tuple[str, bool]:
     from services import code_reader, uploads
 
     name = uploads.safe_filename(filename)
-    if not name.lower().endswith(".pdf") and not code_reader.is_code_file(name):
+    if not code_reader.is_openable(name):
         raise HTTPException(status_code=400, detail="Format non pris en charge (PDF ou fichier de code)")
 
     spool = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)
@@ -407,13 +407,35 @@ def hook(doc_id: int, page: int = 1) -> dict:
         return {"hook": ""}
 
 
+@router.get("/doc/{doc_id}/thumbnail.png")
+def thumbnail_image(doc_id: int) -> FileResponse:
+    """Vignette de la bibliothèque : `library.render_thumbnail` décide (B5)."""
+    from pdf_viewer.slow_marks import SlowDocument
+    from services.library import render_thumbnail
+
+    try:
+        path = render_thumbnail(doc_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except SlowDocument:
+        raise HTTPException(status_code=404, detail="pdf_slow", headers={"Cache-Control": "no-store"})
+    if path is None:
+        raise HTTPException(status_code=404, detail="document_not_found")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "max-age=31536000, immutable"})
+
+
 @router.get("/doc/{doc_id}/page/{page}.png")
 def page_image(doc_id: int, page: int, zoom: float = Query(2.5, ge=0.5, le=6.0)) -> FileResponse:
+    """Page demandée par le lecteur : toujours rendue, même un document lent."""
+    from pdf_viewer.slow_marks import SlowDocument
+
     try:
         path = render_page(doc_id, page, zoom)
     except ValueError as exc:
         # Page hors limites : le PDF a pu être réécrit plus court pendant la lecture.
         raise HTTPException(status_code=404, detail=str(exc))
+    except SlowDocument:
+        raise HTTPException(status_code=404, detail="pdf_slow", headers={"Cache-Control": "no-store"})
     if path is None:
         raise HTTPException(status_code=404, detail="Document introuvable")
     # Le PNG est immuable pour un (doc, page, zoom) -> cache navigateur agressif.

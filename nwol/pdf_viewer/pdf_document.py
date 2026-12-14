@@ -2,13 +2,36 @@
 from __future__ import annotations
 
 import logging
+import re
 import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
-from pdf_viewer.engine import PDFIUM_LOCK
+from config import settings
+from pdf_viewer import engine
 
 logger = logging.getLogger("pdf_viewer.document")
+
+# Polices des formules : Computer Modern et Latin Modern mathématiques (LaTeX),
+# AMS, STIX, Cambria Math, Symbol… (B6, `page_visuals`).
+_MATH_FONT_RE = re.compile(r"CMMI|CMSY|CMEX|LMMath|MSAM|MSBM|STIX|Math|Symbol|rsfs|eufm|esint|wasy", re.I)
+
+
+def _font_name(text_object) -> str:
+    """Nom de base de la police d'un objet texte (vide si illisible)."""
+    import ctypes
+
+    import pypdfium2.raw as pdfium_c
+
+    font = pdfium_c.FPDFTextObj_GetFont(text_object.raw)
+    if not font:
+        return ""
+    size = pdfium_c.FPDFFont_GetBaseFontName(font, None, 0)
+    if size <= 0 or size > settings.PDF_FONT_NAME_MAX_BYTES:
+        return ""
+    buffer = ctypes.create_string_buffer(size)
+    pdfium_c.FPDFFont_GetBaseFontName(font, buffer, size)
+    return buffer.value.decode("utf-8", "replace")
 
 # Accents posés en glyphe à part : les PDF LaTeX en codage OT1 dessinent « é »
 # comme un « ´ » placé au-dessus d'un « e », et PDFium extrait les deux, dans
@@ -79,10 +102,13 @@ class PdfDocument:
     fois, et jamais en aval.
     """
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, wait_s: float | None | object = engine.DEFAULT_WAIT):
         self.path = str(Path(path).resolve())
         self.filename = Path(path).name
         self._doc = None
+        # Attente maximale du verrou moteur (`engine.acquire`) : par défaut
+        # `PDFIUM_LOCK_WAIT_S`, puis `PdfiumBusy`.
+        self._wait_s = wait_s
 
     def open(self) -> "PdfDocument":
         """Ouvre le document ET prend le verrou moteur jusqu'à `close()`.
@@ -91,6 +117,7 @@ class PdfDocument:
         page et de texte que rendent les méthodes ci-dessous ne survivent pas à
         l'entrée d'un autre thread dans PDFium (voir `pdf_viewer/engine.py`).
         Tout usage passe donc par `with PdfDocument(...)` ou un `try/finally`.
+        `engine.PdfiumBusy` si le verrou n'a pas pu être pris à temps.
         """
         import pypdfium2 as pdfium
 
@@ -98,12 +125,12 @@ class PdfDocument:
             # Déjà ouvert : ne PAS reprendre le verrou, un seul `close()`
             # suivra et il ne libérerait qu'une des deux prises (RLock).
             return self
-        PDFIUM_LOCK.acquire()
+        engine.acquire(self.path, self._wait_s)
         try:
             self._doc = pdfium.PdfDocument(self.path)
         except BaseException:
             # Rien n'est ouvert : on ne garde pas le verrou pour autant.
-            PDFIUM_LOCK.release()
+            engine.release()
             raise
         return self
 
@@ -113,7 +140,7 @@ class PdfDocument:
                 self._doc.close()
             finally:
                 self._doc = None
-                PDFIUM_LOCK.release()
+                engine.release()
 
     def __enter__(self) -> "PdfDocument":
         return self.open()
@@ -148,23 +175,40 @@ class PdfDocument:
         return len(self._require_open())
 
     def toc(self) -> list[dict]:
-        """Sommaire natif normalisé : [{level, title, page}] (page 1-based)."""
+        """Sommaire natif normalisé : [{level, title, page}] (page 1-based).
+
+        pypdfium2 5 rend des `PdfBookmark` : titre par `get_title()`, page par
+        `get_dest().get_index()`. Lus en attributs `title` / `page_index` (l'API
+        de la version 4), chaque entrée tombait dans l'`AttributeError` : depuis
+        le passage à pypdfium2 5, aucun sommaire natif n'était plus lu (B5).
+
+        Le sommaire vient de l'auteur du PDF : au plus `PDF_TOC_MAX_ENTRIES`
+        entrées, titres coupés à `PDF_TOC_TITLE_MAX_CHARS` caractères."""
         try:
-            raw = list(self._require_open().get_toc())
+            bookmarks = self._require_open().get_toc()
         except Exception as exc:  # pragma: no cover - défensif
             logger.debug("toc %s: %s", self.filename, exc)
             return []
         entries: list[dict] = []
-        for item in raw:
-            try:
-                # PDFium compte les niveaux et les pages à partir de 0.
-                level = int(item.level) + 1
-                title = str(item.title or "").strip()
-                page = int(item.page_index) + 1
-            except (TypeError, ValueError, AttributeError):
-                continue
-            if title and page >= 1:
-                entries.append({"level": max(1, level), "title": title, "page": page})
+        try:
+            for item in bookmarks:
+                if len(entries) >= settings.PDF_TOC_MAX_ENTRIES:
+                    break
+                try:
+                    # PDFium compte les niveaux et les pages à partir de 0.
+                    level = int(item.level) + 1
+                    title = str(item.get_title() or "").strip()[: settings.PDF_TOC_TITLE_MAX_CHARS].strip()
+                    dest = item.get_dest()
+                    index = dest.get_index() if dest is not None else None
+                except (TypeError, ValueError, AttributeError):
+                    continue
+                if not title or index is None:
+                    continue
+                page = int(index) + 1
+                if page >= 1:
+                    entries.append({"level": max(1, level), "title": title, "page": page})
+        except Exception as exc:  # sommaire cassé en route : ce qui est lu est gardé
+            logger.debug("toc %s: %s", self.filename, exc)
         return entries
 
     def page_sizes(self) -> list[tuple[float, float]]:
@@ -343,6 +387,18 @@ class PdfDocument:
             logger.debug("words page %s: %s", page_number, exc)
             return []
 
+    def reading_units(self, page_number: int) -> list[dict]:
+        """Les unités de lecture de la page (mode Intensif, lot G) :
+        `[{rank, rect, text}]`, rect en points PDF (origine en haut à gauche).
+        Une page sans texte (scan) n'en a aucune. Voir `pdf_viewer/units.py`."""
+        from pdf_viewer.units import segment_units
+
+        words = self.words(page_number)
+        if not words:
+            return []
+        width, height = self._require_open().get_page_size(page_number - 1)
+        return [unit.as_dict() for unit in segment_units(words, float(width), float(height))]
+
     def line_sizes(self, page_number: int) -> list[tuple[str, float]]:
         """Renvoie [(texte_de_ligne, taille_police_max)] pour une page.
 
@@ -362,6 +418,46 @@ class PdfDocument:
         except Exception as exc:  # pragma: no cover - défensif
             logger.debug("line_sizes page %s: %s", page_number, exc)
             return []
+
+    def page_visuals(self, page_number: int) -> dict:
+        """Ce que la page montre en plus de son texte, pour décider si son image
+        aide le modèle (B6) : figures (images, tracés) et formules (polices
+        mathématiques).
+
+        `{path_count, image_area_ratio, text_objects, math_font_objects,
+        capped}`. Les objets viennent de l'auteur du PDF : au plus
+        `PAGE_OBJECTS_MAX` sont parcourus (`capped` le dit), formulaires
+        compris sur deux niveaux. Page absente : un dict vide."""
+        import pypdfium2.raw as pdfium_c
+
+        visuals = {"path_count": 0, "image_area_ratio": 0.0, "text_objects": 0, "math_font_objects": 0, "capped": False}
+        try:
+            with self._page(page_number) as page:
+                if page is None:
+                    return {}
+                width, height = page.get_size()
+                area = max(1.0, float(width) * float(height))
+                image_area = 0.0
+                seen = 0
+                for obj in page.get_objects(max_depth=2):
+                    seen += 1
+                    if seen > settings.PAGE_OBJECTS_MAX:
+                        visuals["capped"] = True
+                        break
+                    if obj.type == pdfium_c.FPDF_PAGEOBJ_PATH:
+                        visuals["path_count"] += 1
+                    elif obj.type == pdfium_c.FPDF_PAGEOBJ_IMAGE:
+                        left, bottom, right, top = obj.get_pos()
+                        image_area += max(0.0, right - left) * max(0.0, top - bottom)
+                    elif obj.type == pdfium_c.FPDF_PAGEOBJ_TEXT:
+                        visuals["text_objects"] += 1
+                        if _MATH_FONT_RE.search(_font_name(obj)):
+                            visuals["math_font_objects"] += 1
+                visuals["image_area_ratio"] = min(1.0, image_area / area)
+        except Exception as exc:  # pragma: no cover - défensif
+            logger.debug("page_visuals page %s: %s", page_number, exc)
+            return {}
+        return visuals
 
     # --- Accès bas niveau à la page de texte -------------------------------
     #

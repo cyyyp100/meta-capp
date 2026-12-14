@@ -25,6 +25,14 @@ def get_or_create_lang_profile(user_id: int, language: str) -> dict:
     return dict(row)
 
 
+def get_lang_profile(user_id: int, language: str) -> dict | None:
+    """Le profil d'une langue s'il existe, sans le créer (lecture seule)."""
+    row = get_connection().execute(
+        "SELECT * FROM lang_profiles WHERE user_id=? AND language=?", (user_id, language)
+    ).fetchone()
+    return dict(row) if row else None
+
+
 def get_lang_profile_by_id(profile_id: int) -> dict | None:
     conn = get_connection()
     row = conn.execute("SELECT * FROM lang_profiles WHERE id=?", (profile_id,)).fetchone()

@@ -14,6 +14,11 @@ export const ZONE_PAD_PTS = 4;
 // Marge du cache de rappel libre : couvre jambages et interlignes, sinon les
 // hampes des lignes voisines laissent deviner le passage.
 const MASK_PAD_PTS = 2.5;
+// Une image de page refusée (503, moteur PDF occupé) est redemandée au plus 3
+// fois, après 1,5 s, 3 s puis 4,5 s : le temps qu'un autre document libère le
+// moteur, ou que le serveur rende la main (`PDFIUM_LOCK_WAIT_S`).
+const PAGE_IMAGE_RETRIES = 3;
+const PAGE_IMAGE_RETRY_MS = 1500;
 
 /** Surlignage mémorisé d'une page, prêt à dessiner (rects fusionnés par ligne,
  *  couleur et nom de l'étiquette résolus). */
@@ -80,6 +85,9 @@ interface Props {
   zoneRect: number[] | null;
   /** Cache du rappel libre, si le passage est sur cette page. */
   mask?: number[][];
+  /** Intensif (lot G) : le voile sur ce qui suit l'unité en cours, en points
+   *  PDF ([x0, y0, x1, y1]) — on ne lit pas plus loin avant de l'avoir validée. */
+  veil?: number[] | null;
   /** Mots du calque de texte (chargés autour de la page dominante). */
   words?: PageWord[];
   saved: SavedPageHighlight[];
@@ -129,6 +137,7 @@ export const PdfPage = memo(function PdfPage({
   highlights,
   zoneRect,
   mask,
+  veil,
   words,
   saved,
   findHits = NO_HITS,
@@ -166,15 +175,25 @@ export const PdfPage = memo(function PdfPage({
   }
   // Le cache d'un rappel libre retire ses mots du calque de texte : le passage
   // ne se sélectionne ni ne se copie dessous. Le reste de la page, si.
-  const hidden = useMemo(
-    () => mask?.map((r) => [r[0] - MASK_PAD_PTS, r[1] - MASK_PAD_PTS, r[2] + MASK_PAD_PTS, r[3] + MASK_PAD_PTS]),
-    [mask],
-  );
+  const hidden = useMemo(() => {
+    const masked = mask?.map((r) => [r[0] - MASK_PAD_PTS, r[1] - MASK_PAD_PTS, r[2] + MASK_PAD_PTS, r[3] + MASK_PAD_PTS]) ?? [];
+    // Le voile de l'Intensif retire aussi ses mots du calque : on ne les sélectionne pas.
+    return veil ? [...masked, veil] : masked.length ? masked : undefined;
+  }, [mask, veil]);
   const src = pageImageUrl(docId, page, renderZoom, contentHash);
   // L'image affichée reste celle qu'on a tant que la nouvelle résolution n'est
   // pas chargée ET décodée : changer `src` directement vidait la page le temps
   // du chargement, un flash blanc à chaque palier de zoom.
   const [shown, setShown] = useState(src);
+  // Image refusée (503 : un autre document occupe le moteur PDF, B5) : elle est
+  // redemandée un peu plus tard, quelques fois, sous une adresse neuve — le
+  // navigateur ne relance pas une `src` inchangée. Le compte suit l'adresse
+  // affichée : une nouvelle résolution repart de zéro.
+  const [retries, setRetries] = useState({ src: shown, n: 0 });
+  const retry = retries.src === shown ? retries.n : 0;
+  const retryTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(retryTimer.current), []);
+  const imageSrc = retry ? `${shown}&retry=${retry}` : shown;
   // Seule une page dont l'image est chargée précharge la nouvelle résolution.
   // Les autres prennent directement la nouvelle adresse, et une page éloignée
   // de la vue ne la chargera qu'en s'approchant.
@@ -259,12 +278,21 @@ export const PdfPage = memo(function PdfPage({
           décide. */}
       {near ? (
         <img
-          src={shown}
+          src={imageSrc}
           alt={`Page ${page}`}
           decoding="async"
           draggable={false}
           onLoad={() => {
             loadedRef.current = true;
+          }}
+          onError={() => {
+            if (retry >= PAGE_IMAGE_RETRIES) return;
+            const src = shown;
+            window.clearTimeout(retryTimer.current);
+            retryTimer.current = window.setTimeout(
+              () => setRetries({ src, n: retry + 1 }),
+              PAGE_IMAGE_RETRY_MS * (retry + 1),
+            );
           }}
           style={{
             width: "100%",
@@ -412,6 +440,27 @@ export const PdfPage = memo(function PdfPage({
               rx={3}
             />
           ))}
+        </svg>
+      ) : null}
+      {/* Intensif : le voile sur la suite de la page, placé comme les
+          surlignages (points PDF). Il laisse voir qu'il y a une suite, sans la
+          donner à lire. */}
+      {veil ? (
+        <svg
+          viewBox={`0 0 ${w} ${h}`}
+          preserveAspectRatio="none"
+          data-testid="intensive-veil"
+          aria-label={t("intensive.veil")}
+          style={{ position: "absolute", inset: 0, width: "100%", height: "100%", zIndex: 6, pointerEvents: "none" }}
+        >
+          <rect
+            x={veil[0]}
+            y={veil[1]}
+            width={Math.max(0, veil[2] - veil[0])}
+            height={Math.max(0, veil[3] - veil[1])}
+            fill="var(--surface)"
+            fillOpacity={0.94}
+          />
         </svg>
       ) : null}
       {/* Calque de texte transparent : sélection native par-dessus l'image.

@@ -70,6 +70,8 @@ export const TOUR_STEPS: TourStepDef[] = [
   { id: "doc-card", route: "/", target: "doc-card", side: "right", chapter: "library", needsDemo: true },
   { id: "folders", route: "/", target: "folders", side: "right", chapter: "library" },
   { id: "search", route: "/", target: "search", side: "bottom", chapter: "library" },
+  // Le mode de lecture (lot D) : réglé ici une fois pour toute l'appli.
+  { id: "reading-mode", route: "/", target: "reading-mode", side: "bottom", chapter: "library" },
   { id: "import", route: "/", target: "import", side: "bottom", chapter: "library" },
 
   // ── Chapitre 2 : une séance de lecture ──────────────────────────────────

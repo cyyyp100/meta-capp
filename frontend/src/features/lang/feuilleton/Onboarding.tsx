@@ -15,12 +15,33 @@ import { useState } from "react";
 
 import { api } from "../../../api/client";
 import type { PlacementItemView, PlacementOutcome } from "../../../api/feuilleton";
+import { LANG_INTEREST_MAX_CHARS, LANG_INTERESTS_MAX } from "../../../config/limits";
 import { useT } from "../../../i18n";
 import { btnStyle, Card, chipBtn, ghostBtn, primaryBtn, StepTitle, Target } from "./ui";
 
 const INTERESTS = ["cuisine", "voyages", "cinema", "sport", "musique", "nature", "histoire", "technologie", "art", "famille"];
 
 type Stage = "intro" | "interests" | "placement" | "result";
+
+/** Un centre d'intérêt comparé à un autre : sans casse ni accents (B9). */
+export function interestKey(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().split(/\s+/).join(" ").trim();
+}
+
+/** La liste envoyée : sans doublon, dans l'ordre, au plus `LANG_INTERESTS_MAX`. */
+export function interestsToSend(values: string[]): string[] {
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  for (const raw of values) {
+    const value = raw.split(/\s+/).join(" ").trim().slice(0, LANG_INTEREST_MAX_CHARS).trim();
+    const key = interestKey(value);
+    if (!value || seen.has(key)) continue;
+    seen.add(key);
+    kept.push(value);
+    if (kept.length >= LANG_INTERESTS_MAX) break;
+  }
+  return kept;
+}
 
 export function Onboarding({
   language,
@@ -38,13 +59,40 @@ export function Onboarding({
   const [stage, setStage] = useState<Stage>("intro");
   const [picked, setPicked] = useState<string[]>([]);
   const [free, setFree] = useState("");
+  // Mots-clés de l'élève, validés par Entrée : en tête, déjà sélectionnés (B9).
+  const [custom, setCustom] = useState<string[]>([]);
+  const [pickedCustom, setPickedCustom] = useState<string[]>([]);
   const [items, setItems] = useState<PlacementItemView[]>([]);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [outcome, setOutcome] = useState<PlacementOutcome | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
 
-  const interests = [...picked.map((k) => t(`feuil.interest.${k}`)), ...free.split(",").map((s) => s.trim()).filter(Boolean)];
+  const selected = [
+    ...custom.filter((c) => pickedCustom.includes(c)),
+    ...picked.map((k) => t(`feuil.interest.${k}`)),
+    ...free.split(",").map((s) => s.trim()).filter(Boolean),
+  ];
+  const interests = interestsToSend(selected);
+
+  /** Entrée : le mot-clé tapé devient une pastille sélectionnée, en tête. Un
+   *  centre d'intérêt déjà proposé ou déjà ajouté (casse et accents ignorés)
+   *  est sélectionné, pas recréé. */
+  function addKeyword() {
+    const value = free.split(/\s+/).join(" ").trim().slice(0, LANG_INTEREST_MAX_CHARS).trim();
+    setFree("");
+    if (!value) return;
+    const key = interestKey(value);
+    const preset = INTERESTS.find((k) => interestKey(t(`feuil.interest.${k}`)) === key);
+    if (preset) {
+      setPicked((cur) => (cur.includes(preset) ? cur : [...cur, preset]));
+      return;
+    }
+    const known = custom.find((c) => interestKey(c) === key);
+    const label = known ?? value;
+    setCustom((cur) => [label, ...cur.filter((c) => c !== label)]);
+    setPickedCustom((cur) => (cur.includes(label) ? cur : [...cur, label]));
+  }
 
   async function choose(hasStudied: boolean) {
     setBusy(true);
@@ -96,6 +144,16 @@ export function Onboarding({
       <Card>
         <StepTitle hint={t("feuil.onb.interests_hint")}>{t("feuil.onb.interests")}</StepTitle>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          {custom.map((c) => (
+            <button
+              key={`custom-${c}`}
+              style={chipBtn(pickedCustom.includes(c))}
+              aria-pressed={pickedCustom.includes(c)}
+              onClick={() => setPickedCustom((cur) => (cur.includes(c) ? cur.filter((x) => x !== c) : [...cur, c]))}
+            >
+              {c}
+            </button>
+          ))}
           {INTERESTS.map((k) => (
             <button
               key={k}
@@ -110,9 +168,21 @@ export function Onboarding({
         <input
           value={free}
           onChange={(e) => setFree(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              addKeyword();
+            }
+          }}
+          aria-label={t("feuil.onb.interests_free")}
           placeholder={t("feuil.onb.interests_free")}
           style={{ width: "100%", marginTop: 12, padding: "8px 10px", borderRadius: "var(--radius-sm)", border: "1px solid var(--border)", background: "var(--surface)", color: "var(--text)" }}
         />
+        {selected.length > LANG_INTERESTS_MAX && (
+          <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 6 }}>
+            {t("feuil.onb.interests_max", { n: LANG_INTERESTS_MAX })}
+          </p>
+        )}
         <p style={{ fontWeight: 600, marginTop: 18 }}>{t("feuil.onb.studied_q", { lang: label })}</p>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           <button style={primaryBtn} disabled={busy} onClick={() => choose(false)}>{t("feuil.onb.never")}</button>

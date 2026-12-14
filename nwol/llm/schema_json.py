@@ -9,8 +9,8 @@ import string
 import unicodedata
 from typing import Any
 
-from config import question_types
-from config.settings import DOCUMENT_SUMMARY_MAX_CHARS, LANGUAGE_SCRIPTS
+from config import question_types, settings
+from config.settings import DOCUMENT_SUMMARY_MAX_CHARS, INTENSIVE_UNITS_PER_PAGE_MAX, LANGUAGE_SCRIPTS
 from config.subjects import (
     FALLBACK_SUBJECT,
     canonical_subject,
@@ -18,6 +18,7 @@ from config.subjects import (
     is_generic_language,
     subject_token,
 )
+from core.answers import resolve_expected_choice
 from core.math_text import LATEX_COMMANDS, repair_common_inline_math_artifacts
 from i18n import t
 from metacog.reflection import normalize_meta_cognition_questions
@@ -131,11 +132,26 @@ def parse_question(raw: str | dict) -> dict | None:
         logger.debug("Question générique rejetée : %.120s", question_clean)
         return None
 
+    clean_choices = [repair_common_inline_math_artifacts(choice.strip()) for choice in choices]
+    clean_expected = repair_common_inline_math_artifacts(expected_answer.strip())
+    explanation, flashcard = "", None
+    if question_type == "qcm":
+        # Un QCM se corrige sans le modèle (B7) : sa bonne réponse doit être
+        # l'une des propositions, sinon la question est écartée.
+        if not resolve_expected_choice(clean_expected, clean_choices):
+            logger.debug("QCM écarté : bonne réponse hors des propositions (%.80s)", clean_expected)
+            return None
+        explanation, flashcard = _qcm_correction(data)
+
     return {
         "question_type": question_type,
         "question": question_clean,
-        "choices": [repair_common_inline_math_artifacts(choice.strip()) for choice in choices],
-        "expected_answer": repair_common_inline_math_artifacts(expected_answer.strip()),
+        "choices": clean_choices,
+        "expected_answer": clean_expected,
+        # Correction préparée d'un QCM (B7) : vide pour les autres types, et
+        # pour un QCM dont le modèle ne l'a pas écrite (le modèle corrige alors).
+        "explanation": explanation,
+        "flashcard": flashcard,
         "evaluation_criteria": [
             repair_common_inline_math_artifacts(item.strip())
             for item in evaluation_criteria
@@ -148,6 +164,25 @@ def parse_question(raw: str | dict) -> dict | None:
         ),
         "paragraph_mask": paragraph_mask,
     }
+
+
+def _qcm_correction(data: dict) -> tuple[str, dict | None]:
+    """L'explication et la carte d'un QCM, écrites avec la question (B7).
+
+    Sorties du modèle, donc bornées : l'explication est coupée à
+    `QUESTION_EXPLANATION_MAX_CHARS` ; une carte dont un côté dépasse
+    `QUESTION_FLASHCARD_MAX_CHARS` est écartée. Jamais de HTML ici : le
+    frontend les affiche par `MathText`, échappées."""
+    explanation = _coerce_text(data.get("explanation", data.get("explication", "")))
+    explanation = " ".join(explanation.split()) if isinstance(explanation, str) else ""
+    if len(explanation) > settings.QUESTION_EXPLANATION_MAX_CHARS:
+        explanation = explanation[: settings.QUESTION_EXPLANATION_MAX_CHARS].rsplit(" ", 1)[0] + "…"
+    explanation = repair_common_inline_math_artifacts(explanation)
+    card = data.get("flashcard")
+    flashcard = parse_flashcard(card) if isinstance(card, dict) else None
+    if flashcard and max(len(flashcard["front"]), len(flashcard["back"])) > settings.QUESTION_FLASHCARD_MAX_CHARS:
+        flashcard = None
+    return explanation, flashcard
 
 
 def _normalize_question_type(value: Any) -> str | None:
@@ -583,6 +618,94 @@ def parse_flashcard(raw: str | dict) -> dict | None:
     }
 
 
+def parse_intensive_questions(raw: str | dict) -> dict | None:
+    """Les questions d'une page en Intensif : `{rang d'unité: question}`.
+
+    Sortie du modèle : chaque question est validée comme les autres — un QCM
+    dont la bonne réponse n'est aucun choix est écarté, son explication et sa
+    carte bornées (`_qcm_correction`) ; au plus une question ouverte par page,
+    les suivantes sont écartées ; une unité sans question exploitable recevra
+    la question de secours. None si rien d'exploitable."""
+    data = _load_json(raw)
+    if isinstance(data, dict):
+        data = data.get("questions")
+    if not isinstance(data, list):
+        return None
+    questions: dict[int, dict] = {}
+    open_count = 0
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        unit = _int_value(item.get("unit", item.get("rank")))
+        if unit is None or not 1 <= unit <= INTENSIVE_UNITS_PER_PAGE_MAX or unit in questions:
+            continue
+        qtype = "qcm" if str(item.get("question_type") or "").strip().lower() == "qcm" else "open"
+        question = _coerce_text(item.get("question"))
+        expected = _coerce_text(item.get("expected_answer"))
+        limit = settings.INTENSIVE_QUESTION_MAX_CHARS
+        if not _non_empty_str(question) or not _non_empty_str(expected):
+            continue
+        if len(question) > limit or len(expected) > limit:
+            continue
+        choices = [c.strip() for c in _coerce_str_list(item.get("choices", [])) if c.strip()][:4]
+        if any(len(c) > settings.INTENSIVE_CHOICE_MAX_CHARS for c in choices):
+            continue
+        entry: dict = {
+            "question_type": qtype,
+            "question": repair_common_inline_math_artifacts(question.strip()),
+            "choices": [repair_common_inline_math_artifacts(c) for c in choices],
+            "expected_answer": repair_common_inline_math_artifacts(expected.strip()),
+        }
+        if qtype == "qcm":
+            if len(entry["choices"]) < 3 or not resolve_expected_choice(entry["expected_answer"], entry["choices"]):
+                continue
+            entry["explanation"], entry["flashcard"] = _qcm_correction(item)
+        else:
+            if open_count >= 1:
+                continue
+            open_count += 1
+            entry.update(choices=[], explanation="", flashcard=None)
+        questions[unit] = entry
+    return questions or None
+
+
+def parse_selection_flashcards(raw: str | dict) -> list[dict] | None:
+    """Les cartes proposées sur une sélection (B8) : 1 à
+    `SELECTION_CARD_MAX_CARDS`, chacune validée comme une carte (`parse_flashcard`).
+
+    Sortie du modèle, qui a lu un passage du PDF : un côté plus long que
+    `SELECTION_CARD_FIELD_MAX_CHARS` écarte la carte, une carte qui renvoie au
+    document aussi (le sas la servirait sans lui), et deux cartes de même
+    recto/verso n'en font qu'une. None si rien d'exploitable."""
+    from utils.text import document_reference
+
+    data = _load_json(raw)
+    if isinstance(data, dict):
+        data = data.get("cards", data.get("flashcards"))
+    if not isinstance(data, list):
+        return None
+    cards: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for item in data:
+        card = parse_flashcard(item) if isinstance(item, dict) else None
+        if card is None:
+            continue
+        if max(len(card["front"]), len(card["back"])) > settings.SELECTION_CARD_FIELD_MAX_CHARS:
+            continue
+        if document_reference(card["front"]) or document_reference(card["back"]):
+            continue
+        card["front"] = repair_common_inline_math_artifacts(card["front"])
+        card["back"] = repair_common_inline_math_artifacts(card["back"])
+        key = (card["front"].casefold(), card["back"].casefold())
+        if key in seen:
+            continue
+        seen.add(key)
+        cards.append(card)
+        if len(cards) >= settings.SELECTION_CARD_MAX_CARDS:
+            break
+    return cards or None
+
+
 def parse_flashcard_check(raw: str | dict) -> dict | None:
     """Relecture d'une carte : {verdict: "ok"|"fix"|"remove", front, back, reason}.
     Un « fix » sans recto ou verso n'est pas une correction exploitable ; un
@@ -722,7 +845,9 @@ def _load_json(raw: str | dict) -> Any:
         for variant in _json_parse_variants(candidate):
             try:
                 return json.loads(variant)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, RecursionError):
+                # RecursionError : ~1 000 crochets imbriqués suffisent, et une
+                # sortie du modèle peut les recopier d'un PDF (B5).
                 pass
             parsed = _load_python_literal(variant)
             if parsed is not None:
@@ -789,16 +914,26 @@ def _load_python_literal(text: str) -> Any:
     for variant in _dedupe_strings(variants):
         try:
             return ast.literal_eval(variant)
-        except (SyntaxError, ValueError, TypeError):
+        except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
             continue
     return None
 
 
 def _extract_balanced_json_values(text: str) -> list[str]:
+    """Les valeurs JSON équilibrées qui commencent à chaque `{` ou `[`.
+
+    Chaque départ relit le texte jusqu'à l'équilibre : seuls les
+    `LLM_JSON_MAX_STARTS` premiers départs sont essayés. Sans plafond, une
+    sortie faite de `[` (recopiée d'un PDF) coûtait un parcours par caractère,
+    quadratique (B5). La valeur utile commence en tête de la réponse."""
     values: list[str] = []
+    starts = 0
     for start, char in enumerate(text):
         if char not in "{[":
             continue
+        starts += 1
+        if starts > settings.LLM_JSON_MAX_STARTS:
+            break
         stack: list[str] = []
         in_string = False
         escaped = False
@@ -940,6 +1075,9 @@ def _dedupe_strings(values: list[str]) -> list[str]:
     return result
 
 
+_LETTERS_RE = re.compile(r"[A-Za-z]*")
+
+
 def _escape_invalid_json_backslashes(text: str) -> str:
     r"""Repair common LLM JSON errors such as LaTeX ``\sim`` inside strings.
 
@@ -973,7 +1111,7 @@ def _escape_invalid_json_backslashes(text: str) -> str:
             continue
 
         if pending_backslash:
-            word = re.match(r"[A-Za-z]*", text[i:]).group(0)
+            word = _LETTERS_RE.match(text, i).group(0)  # sans recopier la fin du texte (B5)
             is_valid_unicode_escape = char == "u" and len(text[i + 1 : i + 5]) == 4 and all(
                 item in hex_digits for item in text[i + 1 : i + 5]
             )

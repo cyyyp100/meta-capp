@@ -3,6 +3,7 @@ import os
 
 import pytest
 
+from config import settings
 from config.settings import ASSISTANT_RAG_SEARCH_TOP_K, ASSISTANT_RAG_TOP_K
 from services import pdf_rag, rag_lexicon
 
@@ -472,7 +473,7 @@ def test_semantic_failure_is_remembered_then_retried(monkeypatch):
 def test_warm_index_batches_pages_and_invalidates_on_mtime(tmp_path, monkeypatch, make_pdf):
     pdf = make_pdf(tmp_path / "doc.pdf", [f"Page {i} parle de photosynthese." for i in range(1, 6)])
     monkeypatch.setattr(pdf_rag, "get_document", lambda doc_id: {"path": pdf})
-    monkeypatch.setattr(pdf_rag, "_INDEX_BATCH_PAGES", 2)
+    monkeypatch.setattr(settings, "PDFIUM_BATCH_PAGES", 2)
     pdf_rag.clear_index(779)
 
     pdf_rag.warm_index(779)

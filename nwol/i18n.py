@@ -25,6 +25,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "desktop.files_readable": "Documents lisibles",
         "desktop.files_code": "Fichiers de code",
         "desktop.files_all": "Tous les fichiers",
+        "desktop.server_only": "Serveur Meta-Capp prêt sur {url}, sans fenêtre. Pour l'ouvrir, lancez Meta-Capp normalement : il rouvre ce serveur. Ctrl+C pour l'arrêter.",
+        "desktop.port_taken": "Le port {port} est déjà tenu (Meta-Capp tourne déjà ?).",
+        "desktop.port_taken_instance": "Le port {port} est occupé par une autre instance de Meta-Capp qu'on ne peut pas rouvrir. Fermez-la (ou redémarrez l'ordinateur) puis relancez.",
+        "desktop.port_taken_other": "Le port {port} est occupé par un autre programme. Fermez-le (ou redémarrez l'ordinateur) puis relancez.",
         "desktop.browser_quit": "Pour quitter : « Quitter Meta-Capp » dans le menu du profil, ou fermez l'onglet (arrêt automatique {minutes} min plus tard), ou Ctrl+C ici.",
         "menu.view": "Affichage",
         "menu.zoom_in": "Agrandir",
@@ -40,6 +44,31 @@ STRINGS: dict[str, dict[str, str]] = {
         "menu.about": "À propos",
         # ── Bulle assistante ──────────────────────────────────────────────
         "assistant.mode_changed": "Mode d'accompagnement : {mode}",
+        "assistant.no_questions_in_mode": "Le mode Lecture ne pose pas de questions : passe en Étude pour t'entraîner.",
+        # Partage local (services/share.py, D6)
+        "intensive.fallback_cloze": "Complète : « {sentence} »",
+        "intensive.fallback_restate": "Redis en une phrase, avec tes mots, l'idée de ce passage.",
+        # Quiz de langue, sans IA (services/lang_quiz.py, G7)
+        "lang_quiz.error": "Dans « {sentence} », que faut-il écrire à la place de « {original} » ?",
+        "lang_quiz.form": "Quelle forme convient : {cue} ?",
+        "lang_quiz.ordering": "Remets dans l'ordre : « {translation} »",
+        "lang_quiz.vocab": "Que veut dire « {word} » ?",
+        "share.made_with": "Fait avec Meta-Capp",
+        "share.ai_generated": "Généré avec l'aide d'une IA",
+        "share.question": "Question",
+        "share.your_answer": "Ta réponse",
+        "share.correction": "Correction",
+        "share.feedback": "Le mot de Clikoda",
+        "share.sentence": "Phrase",
+        "share.error": "Erreur",
+        "share.why": "Pourquoi",
+        "share.clikoda": "Clikoda",
+        "share.front": "Recto",
+        "share.back": "Verso",
+        "share.title.quiz": "Une question et sa correction",
+        "share.title.lang_error": "Une erreur corrigée",
+        "share.title.exchange": "Un échange avec Clikoda",
+        "share.title.flashcard": "Une flashcard",
         "assistant.cancelled": "Demande annulée.",
         # ── Sas de sortie ─────────────────────────────────────────────────
         "session.reflection_q1": "Qu'as-tu compris de plus important dans cette session ?",
@@ -71,6 +100,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "qa.mask_placeholder": "réponse masquée temporairement",
         "qa.low_attention_hint": "Ton attention semble basse : prends une pause courte, puis reviens répondre simplement.",
         "qa.criteria_faithful": "Réponse fidèle au passage fourni.",
+        "qa.right_choice_was": "La bonne réponse : « {answer} ».",
         # ── Bibliothèque : dossiers ───────────────────────────────────────
         "folders.default_name": "Nouveau dossier",
         "folders.missing": "Dossier introuvable.",
@@ -142,9 +172,14 @@ STRINGS: dict[str, dict[str, str]] = {
         # « Localiser le fichier » (services/relink) : refus traduits, renvoyés
         # tels quels par le serveur et affichés par l'interface.
         "library.file_missing": "Fichier introuvable : il a été déplacé, renommé ou supprimé depuis l'import.",
+        "library.pdf_busy": "Un autre document occupe le moteur PDF : la page s'affichera dans un instant.",
         # Base refusée (server/database_guard) et restauration refusée
         # (services/data_export) : la base n'a pas été touchée.
         "db.unavailable": "Meta-Capp ne peut pas ouvrir tes données : rien n'a été modifié.",
+        "db.restore_unfinished": (
+            "La restauration s'est arrêtée en chemin : relance Meta-Capp pour la terminer. "
+            "Tes données d'avant sont dans la copie de sécurité, à côté de la base."
+        ),
         "db.too_new": (
             "Tes données ont été enregistrées par une version plus récente de Meta-Capp. "
             "Mets à jour Meta-Capp pour les retrouver : cette version n'y touche pas."
@@ -165,8 +200,8 @@ STRINGS: dict[str, dict[str, str]] = {
         # Restauration sûre (B3) : sauf `import_not_recovered`, rien n'a changé.
         "data.import_unusable": "Cette sauvegarde ne peut pas servir à Meta-Capp : rien n'a été restauré.",
         "data.import_unsafe_path": (
-            "Cette sauvegarde désigne des fichiers que Meta-Capp n'ouvrirait pas : un chemin réseau, "
-            "ou un fichier hors de ton dossier personnel. Rien n'a été restauré."
+            "Cette sauvegarde désigne des fichiers que Meta-Capp n'ouvrirait pas : un chemin incomplet, "
+            "ou un fichier qui n'est ni un PDF ni un fichier de code. Rien n'a été restauré."
         ),
         "data.import_safety_failed": (
             "La copie de sécurité de tes données n'a pas pu être faite (disque plein ?) : "
@@ -247,6 +282,7 @@ STRINGS: dict[str, dict[str, str]] = {
         # {model} et {ram} : le modèle actif et la RAM que la table lui prête
         # (config/settings.LLM_MODELS) — ce n'est plus « ~16 Go » pour tous.
         "llm.error.memory": "Clikoda ne tient pas dans la mémoire de cet ordinateur : le modèle demande {required} et il n'en reste que {available}. Ferme les applications gourmandes puis réessaie. Avec {model}, Clikoda a besoin d'environ {ram} Go de RAM au total ; un modèle plus léger (Réglages ▸ Clikoda) en demande moins, et le reste de Meta-Capp fonctionne sans elle.",
+        "llm.error.foreign_account": "Le port d'Ollama (11434) appartient à un autre compte de cet ordinateur : Meta-Capp ne lui envoie rien. Lance Ollama dans ta propre session, ou demande à l'autre compte de fermer le sien.",
         "llm.error.memory_generic": "Clikoda ne tient pas dans la mémoire de cet ordinateur. Ferme les applications gourmandes puis réessaie. Avec {model}, Clikoda a besoin d'environ {ram} Go de RAM au total ; un modèle plus léger (Réglages ▸ Clikoda) en demande moins, et le reste de Meta-Capp fonctionne sans elle.",
         # Replis hors-ligne (llm/ollama_client) : ce que l'élève LIT quand Clikoda
         # est muette. C'était du français en dur au milieu du client HTTP — une
@@ -273,6 +309,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "desktop.files_readable": "Readable documents",
         "desktop.files_code": "Source code files",
         "desktop.files_all": "All files",
+        "desktop.server_only": "Meta-Capp server ready on {url}, without a window. To open it, start Meta-Capp normally: it reopens this server. Ctrl+C to stop it.",
+        "desktop.port_taken": "Port {port} is already held (is Meta-Capp already running?).",
+        "desktop.port_taken_instance": "Port {port} is held by another instance of Meta-Capp that cannot be reopened. Close it (or restart the computer), then try again.",
+        "desktop.port_taken_other": "Port {port} is held by another program. Close it (or restart the computer), then try again.",
         "desktop.browser_quit": "To quit: \"Quit Meta-Capp\" in the profile menu, or close the tab (automatic stop {minutes} min later), or Ctrl+C here.",
         "menu.view": "View",
         "menu.zoom_in": "Zoom in",
@@ -288,6 +328,30 @@ STRINGS: dict[str, dict[str, str]] = {
         "menu.about": "About",
         # ── Assistant bubble ──────────────────────────────────────────────
         "assistant.mode_changed": "Guidance mode: {mode}",
+        "assistant.no_questions_in_mode": "Reading mode asks no questions: switch to Study to practise.",
+        # Local sharing (services/share.py, D6)
+        "intensive.fallback_cloze": "Fill in: “{sentence}”",
+        "intensive.fallback_restate": "Say in one sentence, in your own words, what this passage means.",
+        "lang_quiz.error": "In “{sentence}”, what should be written instead of “{original}”?",
+        "lang_quiz.form": "Which form fits: {cue}?",
+        "lang_quiz.ordering": "Put back in order: “{translation}”",
+        "lang_quiz.vocab": "What does “{word}” mean?",
+        "share.made_with": "Made with Meta-Capp",
+        "share.ai_generated": "Generated with the help of AI",
+        "share.question": "Question",
+        "share.your_answer": "Your answer",
+        "share.correction": "Correction",
+        "share.feedback": "Clikoda's note",
+        "share.sentence": "Sentence",
+        "share.error": "Mistake",
+        "share.why": "Why",
+        "share.clikoda": "Clikoda",
+        "share.front": "Front",
+        "share.back": "Back",
+        "share.title.quiz": "A question and its correction",
+        "share.title.lang_error": "A corrected mistake",
+        "share.title.exchange": "An exchange with Clikoda",
+        "share.title.flashcard": "A flashcard",
         "assistant.cancelled": "Request cancelled.",
         # ── Exit screen ───────────────────────────────────────────────────
         "session.reflection_q1": "What is the most important thing you understood in this session?",
@@ -319,6 +383,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "qa.mask_placeholder": "temporarily masked answer",
         "qa.low_attention_hint": "Your attention seems low: take a short pause, then come back and answer simply.",
         "qa.criteria_faithful": "Answer faithful to the provided passage.",
+        "qa.right_choice_was": "The right answer: “{answer}”.",
         # ── Library: folders ──────────────────────────────────────────────
         "folders.default_name": "New folder",
         "folders.missing": "Folder not found.",
@@ -384,7 +449,12 @@ STRINGS: dict[str, dict[str, str]] = {
         "annotations.error.rects": "Invalid highlight area.",
         "annotations.error.position": "Invalid sticky note position.",
         "library.file_missing": "File not found: it was moved, renamed or deleted since the import.",
+        "library.pdf_busy": "Another document is keeping the PDF engine busy: the page will show in a moment.",
         "db.unavailable": "Meta-Capp cannot open your data: nothing was changed.",
+        "db.restore_unfinished": (
+            "The restore stopped halfway: restart Meta-Capp to finish it. "
+            "Your previous data is in the safety copy, next to the database."
+        ),
         "db.too_new": (
             "Your data was saved by a newer version of Meta-Capp. "
             "Update Meta-Capp to get it back: this version leaves it untouched."
@@ -404,8 +474,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "data.import_bad_version": "Invalid backup: its data version cannot be read.",
         "data.import_unusable": "This backup cannot be used by Meta-Capp: nothing was restored.",
         "data.import_unsafe_path": (
-            "This backup points to files Meta-Capp would not open: a network path, "
-            "or a file outside your home folder. Nothing was restored."
+            "This backup points to files Meta-Capp would not open: an incomplete path, "
+            "or a file that is neither a PDF nor a code file. Nothing was restored."
         ),
         "data.import_safety_failed": (
             "The safety copy of your data could not be made (full disk?): nothing was restored."
@@ -473,6 +543,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "lang.feuilleton.note.sandhi.bu": "不 is pronounced bú before a fourth tone.",
         "lang.feuilleton.note.component": "Radical {char} ({meaning}) in {word}: you will find it in {examples}.",
         "llm.error.memory": "Clikoda does not fit in this computer's memory: the model needs {required} and only {available} is free. Close memory-hungry applications and try again. With {model}, Clikoda needs about {ram} GB of RAM in total; a lighter model (Settings ▸ Clikoda) needs less, and the rest of Meta-Capp works without it.",
+        "llm.error.foreign_account": "Ollama's port (11434) belongs to another account on this computer: Meta-Capp sends it nothing. Start Ollama in your own session, or ask the other account to close theirs.",
         "llm.error.memory_generic": "Clikoda does not fit in this computer's memory. Close memory-hungry applications and try again. With {model}, Clikoda needs about {ram} GB of RAM in total; a lighter model (Settings ▸ Clikoda) needs less, and the rest of Meta-Capp works without it.",
         "llm.fallback.chapter": "Chapter",
         "llm.fallback.hook": "Step into {target} looking for the link between the main idea and a concrete example.",

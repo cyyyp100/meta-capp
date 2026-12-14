@@ -252,6 +252,31 @@ def run_migrations(conn) -> None:
         _set_version(conn, 47)
         current = 47
 
+    if current < 48 <= TARGET_SCHEMA_VERSION:
+        _migrate_to_v48(conn)
+        _set_version(conn, 48)
+        current = 48
+
+    if current < 49 <= TARGET_SCHEMA_VERSION:
+        _migrate_to_v49(conn)
+        _set_version(conn, 49)
+        current = 49
+
+    if current < 50 <= TARGET_SCHEMA_VERSION:
+        _migrate_to_v50(conn)
+        _set_version(conn, 50)
+        current = 50
+
+    if current < 51 <= TARGET_SCHEMA_VERSION:
+        _migrate_to_v51(conn)
+        _set_version(conn, 51)
+        current = 51
+
+    if current < 52 <= TARGET_SCHEMA_VERSION:
+        _migrate_to_v52(conn)
+        _set_version(conn, 52)
+        current = 52
+
     if current < TARGET_SCHEMA_VERSION:
         _set_version(conn, TARGET_SCHEMA_VERSION)
 
@@ -2128,6 +2153,242 @@ def _migrate_to_v47(conn) -> None:
             "CREATE INDEX IF NOT EXISTS idx_flashcard_checks_status ON flashcard_checks(status)"
         )
     logger.info("Migration SQLite v47 terminée")
+
+
+def _migrate_to_v48(conn) -> None:
+    """Une flashcard garde le passage d'où elle vient (`source_page`, `source_quote`).
+
+    Une carte créée depuis une sélection de texte du lecteur (B8) naît d'un
+    passage précis : sans lui, la carte perdait sa source — on ne pouvait ni
+    rouvrir la page, ni revoir la phrase exacte qui l'avait inspirée. Les
+    autres cartes (manuelles, automatiques, de langue) n'ont pas de passage :
+    NULL, comme les cartes existantes, que rien ne réécrit.
+
+    Deux colonnes facultatives sur `flashcards`, et non une table : le passage
+    est une propriété de la carte, il part avec elle. Rejouable :
+    `_ensure_column` n'ajoute que ce qui manque."""
+    logger.info("Migration SQLite v48 démarrée")
+    with conn:
+        _ensure_column(conn, "flashcards", "source_page", "INTEGER")
+        _ensure_column(conn, "flashcards", "source_quote", "TEXT")
+    logger.info("Migration SQLite v48 terminée")
+
+
+def _migrate_to_v49(conn) -> None:
+    """Une séance de lecture garde son mode, et ses changements de mode (lot D).
+
+    Les modes de lecture (Lecture, Étude) ne vivent pas la même séance : la
+    Lecture n'a ni sas ni question, et pèse moins sur le profil. Le profil doit
+    donc savoir, à la finalisation, dans quel mode la séance a été lue — et
+    l'élève peut changer de mode en cours de route, depuis le lecteur :
+
+    * `reading_sessions.mode` — le mode courant de la séance. Les séances
+      d'avant les modes ont été lues comme l'Étude d'aujourd'hui : 'etude' ;
+    * `reading_mode_changes` — un journal daté (le mode d'ouverture, puis
+      chaque changement), d'où vient le poids de la séance, au temps passé
+      dans chaque mode. Il part avec sa séance (ON DELETE CASCADE).
+
+    Rejouable : `_ensure_column` et `CREATE … IF NOT EXISTS`."""
+    logger.info("Migration SQLite v49 démarrée")
+    with conn:
+        _ensure_column(conn, "reading_sessions", "mode", "TEXT NOT NULL DEFAULT 'etude'")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS reading_mode_changes (
+                   id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                   session_id  INTEGER NOT NULL REFERENCES reading_sessions(id) ON DELETE CASCADE,
+                   mode        TEXT NOT NULL,
+                   changed_at  DATETIME NOT NULL DEFAULT (datetime('now'))
+               )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_reading_mode_changes_session ON reading_mode_changes(session_id, id)"
+        )
+    logger.info("Migration SQLite v49 terminée")
+
+
+def _migrate_to_v50(conn) -> None:
+    """Le mode Intensif (lot G) : les unités de lecture et leur validation.
+
+    L'Intensif vérifie la compréhension unité par unité (un paragraphe, à
+    défaut un tiers de page) et ne valide une page qu'à son passage :
+
+    * `reading_units` — le cache du découpage d'une page (pdf_viewer/units) :
+      empreinte du fichier, page, version du découpage, et pour chaque unité son
+      rang, sa boîte et l'empreinte de son texte (jamais le texte lui-même) ;
+    * `intensive_progress` — par unité : « valid » ou « review » (passée par
+      « Je bloque »), avec l'empreinte du fichier et celle de la page au moment
+      de la validation. Un PDF remplacé ne perd que les pages dont le texte a
+      changé. Part avec son document (ON DELETE CASCADE) ;
+    * `intensive_documents` — la page de départ choisie par « Commencer à un
+      chapitre ».
+
+    Rejouable : `CREATE … IF NOT EXISTS`."""
+    logger.info("Migration SQLite v50 démarrée")
+    with conn:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS reading_units (
+                   content_hash TEXT NOT NULL,
+                   page         INTEGER NOT NULL,
+                   version      INTEGER NOT NULL,
+                   units_json   TEXT NOT NULL,
+                   PRIMARY KEY (content_hash, page)
+               )"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS intensive_progress (
+                   document_id  INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                   page         INTEGER NOT NULL,
+                   rank         INTEGER NOT NULL,
+                   status       TEXT NOT NULL CHECK (status IN ('valid', 'review')),
+                   content_hash TEXT,
+                   page_hash    TEXT NOT NULL,
+                   updated_at   DATETIME NOT NULL DEFAULT (datetime('now')),
+                   PRIMARY KEY (document_id, page, rank)
+               )"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS intensive_documents (
+                   document_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+                   start_page  INTEGER NOT NULL DEFAULT 1,
+                   updated_at  DATETIME NOT NULL DEFAULT (datetime('now'))
+               )"""
+        )
+    logger.info("Migration SQLite v50 terminée")
+
+
+def _migrate_to_v51(conn) -> None:
+    """Les erreurs de langue deviennent des exercices (lot G, G7).
+
+    Une erreur relevée par la correction d'une expression écrite ne vivait que
+    dans sa correction (`lang_writings.feedback_json`) : rien ne la faisait
+    retravailler. Deux tables :
+
+    * `lang_error_items` — l'erreur et son détail (passage fautif, correction,
+      explication, phrase, type, source) avec ses compteurs de quiz ; la même
+      erreur (même passage, même correction) revue gagne une occurrence. Part
+      avec son profil de langue (ON DELETE CASCADE) ;
+    * `lang_quiz_items` — les questions de langue de la page Quiz, à identifiant
+      STABLE par source (`source_ref` : une erreur, une case de leçon, un
+      exemple, un mot) : la même garde son id d'une séance à l'autre, ce qui
+      fait tourner le stock (`quiz_exposures`) et laisse la copie du serveur
+      faire foi à la correction.
+
+    Les erreurs des expressions écrites déjà corrigées sont reprises, avec la
+    règle des nouvelles (core/lang_errors.clean_error : passage et correction
+    bornés, phrase et explication coupées) ; un `feedback_json` illisible est
+    passé.
+
+    Rejouable : `CREATE … IF NOT EXISTS`, et la reprise insère `OR IGNORE` —
+    une erreur déjà là ne gagne pas d'occurrence au second passage."""
+    import json
+
+    from core.lang_errors import clean_error
+
+    logger.info("Migration SQLite v51 démarrée")
+    with conn:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS lang_error_items (
+                   id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id   INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
+                   language     TEXT NOT NULL,
+                   original     TEXT NOT NULL,
+                   correction   TEXT NOT NULL,
+                   explanation  TEXT NOT NULL DEFAULT '',
+                   sentence     TEXT NOT NULL DEFAULT '',
+                   error_type   TEXT NOT NULL DEFAULT '',
+                   source       TEXT NOT NULL DEFAULT 'writing',
+                   source_id    INTEGER,
+                   occurrences  INTEGER NOT NULL DEFAULT 1,
+                   quiz_served  INTEGER NOT NULL DEFAULT 0,
+                   quiz_right   INTEGER NOT NULL DEFAULT 0,
+                   quiz_wrong   INTEGER NOT NULL DEFAULT 0,
+                   created_at   DATETIME NOT NULL DEFAULT (datetime('now')),
+                   last_seen_at DATETIME NOT NULL DEFAULT (datetime('now')),
+                   UNIQUE (profile_id, original, correction)
+               )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_lang_error_items_profile ON lang_error_items(profile_id, last_seen_at)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS lang_quiz_items (
+                   id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id    INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
+                   language      TEXT NOT NULL,
+                   source_ref    TEXT NOT NULL,
+                   kind          TEXT NOT NULL,
+                   question_type TEXT NOT NULL,
+                   question      TEXT NOT NULL,
+                   choices_json  TEXT,
+                   answer        TEXT NOT NULL,
+                   created_at    DATETIME NOT NULL DEFAULT (datetime('now')),
+                   UNIQUE (profile_id, source_ref)
+               )"""
+        )
+        rows = conn.execute(
+            """SELECT w.id, w.profile_id, w.text, w.feedback_json, p.language,
+                      COALESCE(w.corrected_at, w.created_at, datetime('now')) AS seen
+               FROM lang_writings w JOIN lang_profiles p ON p.id = w.profile_id
+               WHERE w.status = 'ready' AND w.feedback_json IS NOT NULL"""
+        ).fetchall()
+        kept = 0
+        for row in rows:
+            try:
+                feedback = json.loads(row["feedback_json"])
+            except (TypeError, ValueError):
+                continue
+            errors = feedback.get("errors") if isinstance(feedback, dict) else None
+            if not isinstance(errors, list):
+                continue
+            for raw in errors:
+                error = clean_error(raw, row["text"] or "")
+                if error is None:
+                    continue
+                cur = conn.execute(
+                    """INSERT OR IGNORE INTO lang_error_items
+                           (profile_id, language, original, correction, explanation, sentence, error_type,
+                            source, source_id, created_at, last_seen_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, 'writing', ?, ?, ?)""",
+                    (row["profile_id"], row["language"], error["original"], error["correction"],
+                     error["explanation"], error["sentence"], error["error_type"], row["id"],
+                     row["seen"], row["seen"]),
+                )
+                kept += cur.rowcount
+        if kept:
+            logger.info("Migration v51 : %d erreur(s) d'expressions écrites reprise(s) en exercices", kept)
+    logger.info("Migration SQLite v51 terminée")
+
+
+def _migrate_to_v52(conn) -> None:
+    """« Retrouvailles », le défi de vocabulaire du jour (lot J).
+
+    Chaque jour, par langue, quelques mots que l'apprenant a rencontrés ou mal
+    écrits, à retrouver depuis un indice de sens. Une table :
+
+    * `lang_reunions` — le défi d'un jour : ses mots (la réponse reste côté
+      serveur : l'interface ne la voit qu'une fois le mot retrouvé ou perdu),
+      les essais, l'état. Un seul par jour et par langue
+      (UNIQUE(profile_id, language, day)). Part avec son profil de langue
+      (ON DELETE CASCADE).
+
+    Rejouable : `CREATE … IF NOT EXISTS`."""
+    logger.info("Migration SQLite v52 démarrée")
+    with conn:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS lang_reunions (
+                   id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id    INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
+                   language      TEXT NOT NULL,
+                   day           TEXT NOT NULL,
+                   words_json    TEXT NOT NULL,
+                   progress_json TEXT NOT NULL DEFAULT '[]',
+                   status        TEXT NOT NULL DEFAULT 'playing' CHECK (status IN ('playing', 'done')),
+                   created_at    DATETIME NOT NULL DEFAULT (datetime('now')),
+                   finished_at   DATETIME,
+                   UNIQUE (profile_id, language, day)
+               )"""
+        )
+    logger.info("Migration SQLite v52 terminée")
 
 
 def _merge_subject(conn, old: str, new: str) -> None:

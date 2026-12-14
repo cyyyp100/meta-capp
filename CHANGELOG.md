@@ -9,6 +9,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The app window only ever shows Meta-Capp.** A file or a link dropped on the
+  window, or a link that led elsewhere, could replace the app with another page,
+  which then had access to the app's file picker; a local HTML file could also read
+  other files of the computer. Such a page is now replaced by the app at once, file
+  pages can no longer read anything, and the window refuses files dropped outside
+  the places made for them.
+- **Other accounts of the same computer are kept out.** A family computer or a
+  school machine often has several accounts, and they all share `127.0.0.1`:
+  - in browser mode, the launch token no longer lives in a cookie, which every
+    program listening on `127.0.0.1` could read; it travels with each request
+    instead, and a link can no longer replace it;
+  - a second launch hands the token to an already running Meta-Capp only once it
+    has proved it knows it: a program of another account holding the app's port
+    first no longer receives it, nor opens its page in the app's window;
+  - `--server-only` now always requires the launch token;
+  - on Linux, the local server refuses connections opened by another account, and
+    nothing is sent to an Ollama run by another account. On macOS and Windows, an
+    Ollama started by another account is not detected (see `SECURITY.md`).
+- **A malicious PDF can no longer hold up the whole app.** A PDF built to keep the
+  PDF engine busy (a 3 KB file could keep it busy for more than 40 seconds on one
+  page) no longer blocks your other documents indefinitely: their pages are
+  requested again a moment later, the rest of the app keeps responding, and the
+  slow document's library thumbnail is no longer drawn on its own, even after a
+  restart. A page of an absurd size is drawn at a lower resolution instead of
+  exhausting memory, and a PDF with thousands of headings no longer stalls its
+  import.
+- **Text copied from a PDF can no longer freeze the app.** A formula that defines
+  its own macros is shown as written instead of being expanded: a few hundred
+  characters could lock the window for seconds each time a summary, a card or a
+  highlight carrying it was shown. Text written by the model — questions, answer
+  choices, cards — is now repaired and read in bounded time; a crafted run of a
+  few hundred characters could stop the app for minutes.
 - **A restored backup can no longer act on your computer.** Restoring a backup
   made by someone else could make Meta-Capp delete one of your files at the
   next start, contact a network share named in it (on Windows, with your
@@ -30,8 +62,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rendered pages included. On Linux, other accounts of the same computer could
   read page images and logs.
 
+### Added
+
+- **Two reading modes: Reading and Study.** Choose once, at the top of the
+  library, for all your documents; the badge in the reader changes the same
+  setting. *Reading*: no entry or exit step, no questions, no automatic
+  flashcards — Clikoda answers when you ask, and you can still make flashcards
+  from a selection. The session counts in your reading time, streak and
+  progress, and weighs little on your profile. *Study*: the full ritual, as
+  before. Clikoda's guidance mode (discreet, normal, coach) is remembered from
+  one session to the next.
+- **Intensive mode: check your understanding passage by passage.** A third
+  mode, next to Reading and Study. The page is cut into reading units (a
+  paragraph, or a third of the page); what follows the current one is veiled
+  until you answer its question — mostly multiple-choice questions, corrected
+  at once. The questions of a page are prepared while you read the one before;
+  if they are not ready, you get a fill-in-the-blank question at once instead
+  of waiting. After two wrong answers, *I'm stuck* moves on and marks the
+  passage for review. You pick up where you left off, can start at a chapter,
+  and can always go back. A page is validated only this way; if the PDF is
+  replaced, only the pages whose text changed lose their validation.
+- **Share a card, without any server.** A question and its correction, a
+  corrected mistake in a language, an exchange with Clikoda or a flashcard
+  becomes an image or a PDF drawn on your computer: copy it, or save it in
+  *Downloads/Meta-Capp* — never over an existing file. The card carries
+  "Made with Meta-Capp", and "Generated with the help of AI" when Clikoda wrote
+  it; the files carry no hidden data (no file name, no path, no date). Nothing
+  is sent anywhere.
+- **Multiple-choice questions are corrected at once.** Clikoda now writes the
+  explanation and the suggested flashcard together with the question, so your
+  answer is checked and explained instantly, without waiting for the model. A
+  question whose right answer is none of its choices is no longer asked.
+- **"Wrong question".** Under a corrected question, this link removes it: it no
+  longer counts in your session, its effect on your gauges is undone, and the
+  flashcard it created goes too — unless you edited it since. Nothing is sent
+  anywhere.
+- **Flashcards from a selection.** Select a passage in the reader, then
+  *Flashcard*: write a quick card yourself (the passage is its answer), or let
+  Clikoda suggest one to three cards that you read over and edit before keeping
+  them. The card keeps the page and the passage it came from, shown in your
+  flashcards.
+- **Interests are added with Enter.** When you start a language, type a
+  keyword then press Enter: it appears first, already selected. Typing again an
+  interest that is already there — whatever its capitals or accents — selects
+  it instead of adding a copy.
+- **Your language mistakes become exercises.** A mistake corrected in your
+  writing (or in a short answer) comes back without the model: in the *Quiz*
+  page, where a language you practise now has its own questions — find the
+  right form in your own sentence, the right form from your lessons, put an
+  example back in order, the meaning of a word you met — and in catch-up and
+  review sessions, as a "right form" game. A mistake you get right moves back
+  in the queue; one you miss comes back sooner. Mistakes from writings
+  corrected before this version are included.
+- **Reunions: a daily vocabulary challenge, without the model.** Each day, in
+  each language you learn, up to six words you have met — two of them may be
+  your own mistakes — to find again from their meaning, or from the sentence
+  where you went wrong. Each missed try reveals one more letter; a try that is
+  right but for its accents costs nothing, and another word you know with the
+  same meaning counts too. No grid, no streak: a day without it costs nothing.
+  A word you find counts toward learning it; a mistake you miss comes back
+  sooner in your exercises. Nothing is sent anywhere.
+
+### Changed
+
+- **Clikoda answers faster on pages of plain text.** The page image is sent to
+  the model only when it helps: a scanned page, a figure, or formulas. A page of
+  well-extracted text goes without it.
+- **Your data gets new fields** (the passage a flashcard comes from, the mode a
+  session was read in, the reading units of a page and their validation, your
+  language mistakes kept as exercises, your daily vocabulary challenges). As for every format change, a copy of
+  your data is made first, in `backups/`.
+- **"Discreet" says what it does**: Clikoda never speaks up unprompted, only
+  when you ask.
+
 ### Fixed
 
+- **Starting a language with many interests no longer fails.** Ticking all
+  the suggested interests and adding a few of your own was refused; the first
+  eight are now kept.
+- **Chapters come from the PDF's own table of contents.** Since the PDF engine
+  update of 0.1.0, the bookmarks of a PDF were ignored and its chapters were always
+  guessed from font sizes. Documents imported from now on use them again; already
+  imported documents keep their chapters.
 - **A database that cannot be updated no longer stops the app from
   starting.** The app opens on the *cannot open your data* screen instead of
   never showing up, and a failing startup step no longer blocks the others.

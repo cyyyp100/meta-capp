@@ -118,6 +118,24 @@ class SessionMemory:
         if verdict == "incorrect":
             self.difficulties.append({"page": page, "kind": "incorrect_answer"})
 
+    def forget_last_answer(self, page: int, verdict: str | None) -> bool:
+        """Oublie la dernière réponse si c'est bien celle-là (« Question
+        incorrecte », B7) : elle ne compte plus ni dans la fatigue ni dans les
+        difficultés de la synthèse. False si la dernière réponse est une autre."""
+        if not self.answers:
+            return False
+        last = self.answers[-1]
+        if last.get("page") != page or last.get("verdict") != verdict:
+            return False
+        self.answers.pop()
+        if verdict == "incorrect":
+            for index in range(len(self.difficulties) - 1, -1, -1):
+                entry = self.difficulties[index]
+                if entry.get("kind") == "incorrect_answer" and entry.get("page") == page:
+                    del self.difficulties[index]
+                    break
+        return True
+
     # ------------------------------------------------------------------
     # Lectures (politique d'intervention / synthèse)
     # ------------------------------------------------------------------

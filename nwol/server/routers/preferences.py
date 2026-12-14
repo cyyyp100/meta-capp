@@ -44,6 +44,16 @@ class NameBody(BaseModel):
     name: str
 
 
+@router.get("/reading-modes")
+def read_reading_modes() -> dict:
+    """Les modes de lecture (lot D) : leurs drapeaux, ceux qu'on propose, le mode
+    courant et le sous-mode mémorisé. Le mode se change par `POST /api/preferences`
+    (`reading_mode`) ; le frontend ne connaît aucun nom de mode en dur."""
+    from services import reading_modes
+
+    return reading_modes.catalogue()
+
+
 @router.get("")
 def read_preferences() -> dict:
     """Tous les réglages d'application + le profil affiché à côté d'eux.

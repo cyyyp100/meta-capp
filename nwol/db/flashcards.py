@@ -62,8 +62,13 @@ def save_flashcard(
     language: str | None = None,
     dedup_key: str | None = None,
     pronunciation: str | None = None,
+    source_page: int | None = None,
+    source_quote: str | None = None,
 ) -> int:
     """Enregistre une carte ; renvoie son id.
+
+    `source_page`, `source_quote` : le passage d'où vient la carte (créée
+    depuis une sélection du lecteur, B8), NULL sinon.
 
     JAMAIS DE DOUBLON : l'index UNIQUE (user_id, dedup_key) posé par la
     migration v29 fait de l'insertion un no-op quand la clé existe déjà, et
@@ -79,33 +84,38 @@ def save_flashcard(
         normalized_tags = fallback_flashcard_tags(front, back, minimum=1)
     assets = _encode_flashcard_assets(asset_paths or [])
     key = dedup_key or flashcard_key(front, back)
+    values = {
+        "user_id": user_id or DEFAULT_USER_ID,
+        "question_id": question_id,
+        "session_id": session_id,
+        "document_id": document_id,
+        "chapter_id": chapter_id,
+        "front": front.strip(),
+        "back": back.strip(),
+        "tags": json.dumps(normalized_tags, ensure_ascii=False),
+        "assets_json": json.dumps(assets, ensure_ascii=False) if assets else None,
+        "difficulty": _normalize_difficulty(difficulty),
+        "source": source,
+        "due_at": _sql_datetime(datetime.now() + timedelta(days=_SR_INITIAL_INTERVAL_DAYS)),
+        "interval_days": _SR_INITIAL_INTERVAL_DAYS,
+        "language": language,
+        "dedup_key": key,
+        "pronunciation": (pronunciation or "").strip() or None,
+    }
+    # Le passage d'origine (v48) n'est écrit que pour une carte qui en a un :
+    # une carte ordinaire s'écrit comme avant, colonne par colonne.
+    if source_page is not None or (source_quote or "").strip():
+        values["source_page"] = source_page
+        values["source_quote"] = (source_quote or "").strip() or None
+    columns = ", ".join(values)
+    placeholders = ", ".join("?" for _ in values)
     conn = get_connection()
     with conn:
         cur = conn.execute(
-            """INSERT INTO flashcards
-               (user_id, question_id, session_id, document_id, chapter_id, front, back,
-                tags, assets_json, difficulty, source, due_at, interval_days, language,
-                dedup_key, pronunciation)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            f"""INSERT INTO flashcards ({columns})
+               VALUES ({placeholders})
                ON CONFLICT(user_id, dedup_key) DO NOTHING""",
-            (
-                user_id or DEFAULT_USER_ID,
-                question_id,
-                session_id,
-                document_id,
-                chapter_id,
-                front.strip(),
-                back.strip(),
-                json.dumps(normalized_tags, ensure_ascii=False),
-                json.dumps(assets, ensure_ascii=False) if assets else None,
-                _normalize_difficulty(difficulty),
-                source,
-                _sql_datetime(datetime.now() + timedelta(days=_SR_INITIAL_INTERVAL_DAYS)),
-                _SR_INITIAL_INTERVAL_DAYS,
-                language,
-                key,
-                (pronunciation or "").strip() or None,
-            ),
+            tuple(values.values()),
         )
     if cur.rowcount == 0:
         existing = find_flashcard_id(user_id, key)

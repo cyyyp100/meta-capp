@@ -12,13 +12,16 @@ import type {
   PlacementItemView,
   PlacementOutcome,
   PointView,
+  ReunionPlay,
+  ReunionToday,
+  ReunionView,
   RunCompletion,
   RunEvent,
   RunPlan,
   UpcomingEpisode,
   WritingView,
 } from "./feuilleton";
-import { extraTokenParam } from "./security";
+import { extraTokenParam, tokenHeaders, withLaunchToken } from "./security";
 import type { PickedDocument } from "./platform";
 import type {
   AnnotationColor,
@@ -70,8 +73,16 @@ export class ApiError extends Error {
   }
 }
 
+/** `fetch` de l'API, muni du nonce de lancement (en-tête : B4, plus de cookie).
+ *  Tout appel à `/api` passe par ici. */
+function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  for (const [name, value] of Object.entries(tokenHeaders())) headers.set(name, value);
+  return fetch(input, { ...init, headers });
+}
+
 async function getJSON<T>(path: string): Promise<T> {
-  const res = await fetch(path);
+  const res = await apiFetch(path);
   if (!res.ok) {
     throw new Error(`${res.status} ${res.statusText}`);
   }
@@ -79,7 +90,7 @@ async function getJSON<T>(path: string): Promise<T> {
 }
 
 async function postJSON<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(path, {
+  const res = await apiFetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -92,7 +103,7 @@ async function postJSON<T>(path: string, body: unknown): Promise<T> {
 
 /** Requête JSON d'une autre méthode (DELETE) ; même traitement des erreurs que `postJSON`. */
 async function sendJSON<T>(method: "POST" | "DELETE", path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
+  const res = await apiFetch(path, {
     method,
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -106,7 +117,7 @@ async function sendJSON<T>(method: "POST" | "DELETE", path: string, body?: unkno
 /** Mode navigateur : le CONTENU du fichier, copié côté serveur (services/uploads)
  *  — un navigateur ne donne jamais de chemin. Corps brut, comme `importDb`. */
 async function uploadFile<T>(url: string, file: File): Promise<T> {
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
     body: file,
@@ -138,7 +149,7 @@ export const api = {
   databaseState: () => getJSON<DatabaseState>("/api/health/database"),
   /** Mentions des licences tierces embarquées (texte brut) ; 404 en dev si non générées. */
   aboutNotices: () =>
-    fetch("/api/about/notices").then(async (r) => {
+    apiFetch("/api/about/notices").then(async (r) => {
       if (!r.ok) throw await apiError(r);
       return r.text();
     }),
@@ -163,7 +174,7 @@ export const api = {
   moveFolder: (id: number, parentId: number | null) =>
     postJSON<FolderNode>(`/api/library/folders/${id}/move`, { parent_id: parentId }),
   deleteFolder: (id: number) =>
-    fetch(`/api/library/folders/${id}`, { method: "DELETE" }).then(async (r) => {
+    apiFetch(`/api/library/folders/${id}`, { method: "DELETE" }).then(async (r) => {
       if (!r.ok) throw await apiError(r);
       return r.json() as Promise<{ deleted_folders: number; detached_documents: number }>;
     }),
@@ -186,7 +197,7 @@ export const api = {
     ),
   // Retire le document de la bibliothèque — jamais le fichier de l'utilisateur.
   deleteDocument: (docId: number) =>
-    fetch(`/api/library/doc/${docId}`, { method: "DELETE" }).then(async (r) => {
+    apiFetch(`/api/library/doc/${docId}`, { method: "DELETE" }).then(async (r) => {
       if (!r.ok) throw await apiError(r);
       return r.json() as Promise<{ deleted: boolean; id: number }>;
     }),
@@ -211,6 +222,39 @@ export const api = {
       doc_id: docId ?? null,
       page: page ?? null,
     }),
+  // Flashcard depuis une sélection du lecteur (B8). « Clikoda propose » ne garde
+  // rien : l'élève relit, modifie, puis enregistre (page et passage compris).
+  proposeSelectionCards: (docId: number, quote: string) =>
+    postJSON<{ cards: { front: string; back: string }[]; error?: string }>("/api/flashcards/from-selection/propose", {
+      doc_id: docId,
+      quote,
+    }),
+  createSelectionCards: (
+    docId: number,
+    page: number,
+    quote: string,
+    cards: { front: string; back: string }[],
+    proposed = false,
+  ) =>
+    postJSON<{ cards: { id: number; front: string; back: string; created: boolean }[] }>("/api/flashcards/from-selection", {
+      doc_id: docId,
+      page,
+      quote,
+      cards,
+      proposed,
+    }),
+  // Mode Intensif (lot G) : où en est-on, les unités d'une page, le départ.
+  intensiveState: (docId: number) => getJSON<IntensiveState>(`/api/intensive/${docId}`),
+  intensiveUnits: (docId: number, page: number) =>
+    getJSON<{ units: IntensiveUnit[] }>(`/api/intensive/${docId}/page/${page}/units`),
+  intensiveStart: (docId: number, page: number) => postJSON<IntensiveState>(`/api/intensive/${docId}/start`, { page }),
+  // Partage local (D6) : la carte est dessinée par le serveur local, copiée ou
+  // enregistrée dans Téléchargements/Meta-Capp. Rien ne part ailleurs.
+  shareRender: (kind: ShareKind, payload: SharePayload) =>
+    postJSON<{ data_uri: string; text: string; title: string }>("/api/share/render", { kind, payload, format: "png" }),
+  shareSave: (kind: ShareKind, payload: SharePayload, format: "png" | "pdf") =>
+    postJSON<{ name: string; token: string }>("/api/share/save", { kind, payload, format }),
+  shareReveal: (token: string) => postJSON<{ revealed: boolean }>("/api/share/reveal", { token }),
   // Relecture hebdomadaire : propositions en attente, appliquées (carte réécrite
   // ou supprimée) ou laissées par l'élève.
   flashcardSuggestions: () => getJSON<FlashcardSuggestion[]>("/api/flashcards/suggestions"),
@@ -219,7 +263,7 @@ export const api = {
   dismissFlashcardSuggestion: (id: number) =>
     postJSON<{ ok: boolean }>(`/api/flashcards/${id}/suggestion/dismiss`, {}),
   deleteFlashcard: (id: number) =>
-    fetch(`/api/flashcards/${id}`, { method: "DELETE" }).then((r) => {
+    apiFetch(`/api/flashcards/${id}`, { method: "DELETE" }).then((r) => {
       if (!r.ok) throw new Error(`${r.status}`);
       return r.json();
     }),
@@ -342,7 +386,7 @@ export const api = {
     sendJSON<{ removed: number }>("DELETE", `/api/library/doc/${docId}/notes/${noteId}`),
   /** Le carnet en Markdown, en texte (« Copier ») ; le lien de téléchargement est `annotationsExportUrl`. */
   annotationsMarkdown: (docId: number) =>
-    fetch(annotationsExportUrl(docId)).then(async (r) => {
+    apiFetch(annotationsExportUrl(docId)).then(async (r) => {
       if (!r.ok) throw await apiError(r);
       return r.text();
     }),
@@ -422,6 +466,15 @@ export const api = {
     postJSON<{ ops: DiffOp[] }>("/api/lang/compare", { original, typed }),
   feuilletonRewind: (language: string) =>
     postJSON<{ ok: boolean; queued: number }>(`/api/lang/${encodeURIComponent(language)}/rewind`, {}),
+  // « Retrouvailles » (lot J) : le défi de vocabulaire du jour, sans modèle. Le
+  // GET est en lecture seule ; le POST ouvre le défi (le même toute la journée).
+  reunionToday: (language: string) => getJSON<ReunionToday>(`/api/lang/${encodeURIComponent(language)}/reunion`),
+  reunionStart: (language: string) =>
+    postJSON<ReunionView>(`/api/lang/${encodeURIComponent(language)}/reunion`, {}),
+  reunionAnswer: (reunionId: number, index: number, answer: string) =>
+    postJSON<ReunionPlay>(`/api/lang/reunion/${reunionId}/answer`, { index, answer }),
+  reunionPass: (reunionId: number, index: number) =>
+    postJSON<ReunionPlay>(`/api/lang/reunion/${reunionId}/pass`, { index }),
   languageProfile: (language: string) =>
     getJSON<{
       profile: Record<string, unknown>;
@@ -501,7 +554,7 @@ export const api = {
     postJSON<BrainstormDiscussion>(`/api/brainstorming/${id}/folder`, { folder_id: folderId }),
   discussionMessages: (id: number) => getJSON<BrainstormDetail>(`/api/brainstorming/${id}/messages`),
   deleteDiscussion: (id: number) =>
-    fetch(`/api/brainstorming/${id}`, { method: "DELETE" }).then((r) => {
+    apiFetch(`/api/brainstorming/${id}`, { method: "DELETE" }).then((r) => {
       if (!r.ok) throw new Error(`${r.status}`);
       return r.json();
     }),
@@ -509,7 +562,7 @@ export const api = {
   // `ApiError` : son `code` distingue une sauvegarde venue d'une version plus
   // récente (`backup_too_new`) d'un fichier qui n'en est pas une.
   importDb: (content: ArrayBuffer) =>
-    fetch("/api/data/import", {
+    apiFetch("/api/data/import", {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
       body: content,
@@ -530,6 +583,10 @@ export const api = {
     postJSON<{ preferences: Preferences }>("/api/preferences", patch),
   setUserName: (name: string) =>
     postJSON<{ user: { id: number; name: string } }>("/api/preferences/name", { name }),
+  // Modes de lecture (lot D) : leurs drapeaux, servis par le serveur — le
+  // frontend ne connaît aucun nom de mode en dur. Le mode se change par
+  // `setPreferences({ reading_mode })`.
+  readingModes: () => getJSON<ReadingModesPayload>("/api/preferences/reading-modes"),
 
   // ── Clikoda : quel modèle, et peut-il tourner ? ──────────────────────────
   // Lecture seule : le modèle se CHOISIT par `setPreferences({ llm_model })`,
@@ -557,7 +614,7 @@ export const api = {
   borrowDemoDocument: () =>
     postJSON<{ document: DocumentSummary | null }>("/api/onboarding/demo", {}),
   returnDemoDocument: () =>
-    fetch("/api/onboarding/demo", { method: "DELETE" }).then((r) => {
+    apiFetch("/api/onboarding/demo", { method: "DELETE" }).then((r) => {
       if (!r.ok) throw new Error(`${r.status}`);
       return r.json() as Promise<{ ok: boolean }>;
     }),
@@ -587,8 +644,63 @@ export type PreferenceKey =
   | "lang_pro_note_dismissed"
   | "llm_model"
   | "llm_economy"
-  | "llm_tiny_note_dismissed";
+  | "llm_tiny_note_dismissed"
+  | "reading_mode"
+  | "assistant_submode";
 export type Preferences = Record<PreferenceKey, string>;
+
+/** Le mode Intensif (lot G) : l'unité courante, la page débloquée, la progression. */
+export interface IntensiveState {
+  current: { page: number; rank: number; units: number } | null;
+  unlocked_until: number;
+  start_page: number;
+  pages_validated: number;
+  page_count: number;
+  review: { page: number; rank: number }[];
+  /** La recherche de la prochaine unité continue (longue suite de pages sans texte). */
+  searching?: boolean;
+  /** De la page de départ à la fin, rien à valider (pages sans texte). */
+  empty?: boolean;
+}
+export interface IntensiveUnit {
+  rank: number;
+  rect: number[];
+  status: "valid" | "review" | null;
+}
+
+/** Ce que l'on partage (D6) : les champs d'une carte, ou l'id d'une flashcard. */
+export type ShareKind = "quiz" | "lang_error" | "exchange" | "flashcard";
+export interface SharePayload {
+  question?: string;
+  user_answer?: string;
+  answer?: string;
+  feedback?: string;
+  sentence?: string;
+  original?: string;
+  correction?: string;
+  explanation?: string;
+  card_id?: number;
+}
+
+/** Ce que vit une séance dans un mode de lecture (config/settings.READING_MODES). */
+export interface ReadingModeFlags {
+  entry_sas: boolean;
+  exit_sas: boolean;
+  questions: boolean;
+  spontaneous: boolean;
+  auto_flashcards: boolean;
+  submodes: string[];
+  /** Intensif : la compréhension se valide unité par unité (lot G). */
+  intensive?: boolean;
+}
+
+export interface ReadingModesPayload {
+  modes: Record<string, ReadingModeFlags>;
+  visible: string[];
+  current: string;
+  /** Sous-mode de Clikoda mémorisé ; vide si le mode courant n'en a pas. */
+  submode: string;
+}
 
 export interface PreferencesPayload {
   preferences: Preferences;
@@ -1143,15 +1255,21 @@ export interface LangCorrection {
 // `immutable`, et un document relié à une AUTRE version de son fichier
 // (« Localiser… », puis « Relier quand même ») ne doit pas garder l'ancienne
 // image dans le cache du navigateur.
+// Vignette de la bibliothèque : le serveur choisit le zoom et ne la rend
+// jamais pour un document marqué lent (B5).
+export function thumbnailUrl(docId: number, rev?: string | null): string {
+  return `/api/library/doc/${docId}/thumbnail.png?v=${encodeURIComponent(rev ?? "")}${extraTokenParam()}`;
+}
+
 export function pageImageUrl(docId: number, page: number, zoom = 0.4, rev?: string | null): string {
   const version = rev ? `&v=${encodeURIComponent(rev)}` : "";
   return `/api/library/doc/${docId}/page/${page}.png?zoom=${zoom}${version}${extraTokenParam()}`;
 }
 
-// Le carnet d'un document en Markdown : un lien `download` (le cookie du nonce
-// de lancement suffit, comme pour l'export de la base). La coque native
-// autorise les téléchargements (`ALLOW_DOWNLOADS`) : le système demande où
-// enregistrer.
+// Le carnet d'un document en Markdown : un lien `download`, qui ne peut pas
+// porter d'en-tête — le nonce va dans l'adresse (B4), comme pour l'export de la
+// base. La coque native autorise les téléchargements (`ALLOW_DOWNLOADS`) : le
+// système demande où enregistrer.
 export function annotationsExportUrl(docId: number): string {
-  return `/api/library/doc/${docId}/annotations.md`;
+  return withLaunchToken(`/api/library/doc/${docId}/annotations.md`);
 }

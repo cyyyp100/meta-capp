@@ -171,7 +171,7 @@ def test_notes_point_prompt_fits(family, lang, machine):
 @pytest.mark.parametrize("lang", LANGS)
 def test_bible_arc_and_weekly_prompts_fit(lang, machine):
     _check("lang_story_bible", prompts.build_lang_story_bible_prompt({
-        "language_label": "arabe littéraire", "interests": ["un centre d'intérêt assez long"] * 8,
+        "language_label": "arabe littéraire", "interests": ["un centre d'intérêt bien plus long que tout"[: settings.LANG_INTEREST_MAX_CHARS]] * settings.LANG_INTERESTS_MAX,
         "register": LONG_FR[:400], "characters_min": 3, "characters_max": 4, "explain_lang": lang,
     }), lang, machine)
     point = _longest_point_fields()

@@ -12,7 +12,14 @@ import threading
 import unicodedata
 from typing import Callable
 
-from config.settings import LANGUAGE_SCRIPTS, MANUAL_CARD_LANG_MAX_CHARS, OLLAMA_BACKGROUND_QUEUE_WAIT_S
+from config.settings import (
+    LANGUAGE_SCRIPTS,
+    MANUAL_CARD_LANG_MAX_CHARS,
+    OLLAMA_BACKGROUND_QUEUE_WAIT_S,
+    SELECTION_CARD_FIELD_MAX_CHARS,
+    SELECTION_CARD_MAX_CARDS,
+    SELECTION_CARD_QUOTE_MAX_CHARS,
+)
 from config.subjects import canonical_subject
 from db.documents import get_document_subject
 from db.flashcards import (
@@ -42,6 +49,7 @@ __all__ = [
     "existing_tags",
     "create_flashcard",
     "create_auto_flashcard",
+    "create_selection_cards",
     "find_flashcard",
     "create_lang_vocab_flashcards",
     "schedule_language_rules",
@@ -204,6 +212,8 @@ def create_flashcard(
     language: str | None = None,
     origin: tuple[str, str] | None = None,
     pronunciation: str | None = None,
+    source_page: int | None = None,
+    source_quote: str | None = None,
 ) -> int:
     """Crée une carte — ou renvoie l'id de celle qui existe déjà.
 
@@ -240,6 +250,8 @@ def create_flashcard(
         language=language,
         dedup_key=flashcard_key(*origin) if origin else None,
         pronunciation=pronunciation,
+        source_page=source_page,
+        source_quote=source_quote,
     )
 
 
@@ -251,10 +263,10 @@ def create_auto_flashcard(
     document_id: int | None,
     session_id: int | None,
     user_id: int = DEFAULT_USER_ID,
-) -> bool:
+) -> int | None:
     """LA politique des cartes AUTOMATIQUES, celles que Clikoda propose après une
-    bonne réponse en lecture. Renvoie True si une carte NEUVE a été créée — c'est
-    elle seule qu'on annonce à l'élève.
+    bonne réponse en lecture. Renvoie l'id de la carte si une carte NEUVE a été
+    créée — c'est elle seule qu'on annonce à l'élève —, None sinon.
 
     Refusée :
       - une réponse fausse (seuls `correct` et `partial` en créent) ;
@@ -269,18 +281,18 @@ def create_auto_flashcard(
     Une carte refusée est journalisée, jamais signalée. « + Flashcard » (le choix
     explicite de l'élève) ne passe pas par ici : il n'est pas filtré."""
     if not isinstance(card, dict) or verdict not in ("correct", "partial"):
-        return False
+        return None
     front = str(card.get("front") or "").strip()
     back = str(card.get("back") or "").strip()
     if not front or not back:
-        return False
+        return None
     reference = document_reference(front) or document_reference(back)
     if reference:
         logger.info("Flashcard automatique refusée : renvoi au document « %s » | %s", reference, front[:80])
-        return False
+        return None
     if find_flashcard(front, back, user_id) is not None:
-        return False
-    create_flashcard(
+        return None
+    return create_flashcard(
         user_id,
         question_id=question_id,
         front=front,
@@ -291,7 +303,57 @@ def create_auto_flashcard(
         document_id=document_id,
         session_id=session_id,
     )
-    return True
+
+
+def create_selection_cards(
+    doc_id: int | None,
+    page: int | None,
+    quote: str,
+    cards: list[dict],
+    user_id: int = DEFAULT_USER_ID,
+    *,
+    proposed: bool = False,
+) -> list[dict]:
+    """Garde les cartes que l'élève a relues sur une sélection (B8).
+
+    `proposed` : elles viennent de « Clikoda propose » (source `selection_ai`),
+    sinon l'élève les a écrites (`selection`) — la mention IA du partage en
+    dépend (D6).
+
+    Le passage et sa page partent avec chaque carte (`source_quote`,
+    `source_page`). Une carte déjà connue (même recto/verso au sens près) n'est
+    pas recréée : son id revient, `created` à False. Les bornes sont celles du
+    serveur, quelle que soit l'interface : au plus `SELECTION_CARD_MAX_CARDS`
+    cartes, un côté vide ou plus long que `SELECTION_CARD_FIELD_MAX_CHARS`
+    fait refuser l'appel (`ValueError`), un passage plus long que
+    `SELECTION_CARD_QUOTE_MAX_CHARS` aussi. Une carte écrite par l'élève n'est
+    pas filtrée sur ses renvois au document : c'est son choix."""
+    quote = " ".join(str(quote or "").split())
+    if len(quote) > SELECTION_CARD_QUOTE_MAX_CHARS:
+        raise ValueError("passage trop long")
+    if not cards or len(cards) > SELECTION_CARD_MAX_CARDS:
+        raise ValueError("nombre de cartes hors bornes")
+    clean: list[tuple[str, str]] = []
+    for card in cards:
+        front = str((card or {}).get("front") or "").strip()
+        back = str((card or {}).get("back") or "").strip()
+        if not front or not back or max(len(front), len(back)) > SELECTION_CARD_FIELD_MAX_CHARS:
+            raise ValueError("carte vide ou trop longue")
+        clean.append((front, back))
+    result: list[dict] = []
+    for front, back in clean:
+        existing = find_flashcard(front, back, user_id)
+        card_id = existing if existing is not None else create_flashcard(
+            user_id,
+            front=front,
+            back=back,
+            source="selection_ai" if proposed else "selection",
+            document_id=doc_id,
+            source_page=page,
+            source_quote=quote or None,
+        )
+        result.append({"id": card_id, "front": front, "back": back, "created": existing is None})
+    return result
 
 
 def create_lang_vocab_flashcards(

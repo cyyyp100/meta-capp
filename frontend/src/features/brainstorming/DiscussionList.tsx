@@ -4,6 +4,7 @@ import { useConfirm } from "@/components/ui/confirm";
 import { cn } from "@/lib/utils";
 
 import type { BrainstormDiscussion } from "../../api/client";
+import { MathText } from "../../components/MathText";
 import { useT } from "../../i18n";
 
 const iconBtn =
@@ -107,7 +108,9 @@ function DiscussionRow({
             <span style={ellipsis}>{d.folder_name}</span>
           </div>
         ) : (
-          d.summary && <div style={{ fontSize: 11, color: "var(--muted)", ...ellipsis }}>{d.summary}</div>
+          d.summary && <div style={{ fontSize: 11, color: "var(--muted)", ...ellipsis }}>
+            <MathText text={d.summary} />
+          </div>
         )}
       </div>
       <button

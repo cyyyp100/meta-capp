@@ -579,3 +579,186 @@ def test_v47_adds_flashcard_checks_and_keeps_the_cards(fresh_db, monkeypatch):
     assert get_check(card)["status"] == "ok"
     delete_flashcard(card)
     assert get_check(card) is None
+
+
+def test_v48_gives_cards_a_source_passage_and_keeps_them(fresh_db, monkeypatch):
+    """Une base v47 avec des cartes : la migration ajoute `source_page` et
+    `source_quote` à `flashcards`, NULL pour les cartes existantes, qu'elle ne
+    réécrit pas. Une carte peut ensuite garder son passage. Rejouable."""
+    from db import get_connection, migrations
+    from db.flashcards import get_flashcard, save_flashcard
+    from db.schema import SCHEMA_SQL, ensure_default_user
+
+    conn = get_connection()
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 47)
+    with conn:
+        conn.executescript(SCHEMA_SQL)
+        migrations.run_migrations(conn)
+        ensure_default_user(conn)
+    old_card = save_flashcard(1, None, "Que vaut P(B) ?", "La probabilité totale.", source="manual")
+    assert "source_quote" not in {r["name"] for r in conn.execute("PRAGMA table_info(flashcards)")}
+
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 48)
+    with conn:
+        migrations.run_migrations(conn)
+        migrations.run_migrations(conn)  # rejouée : aucune erreur, rien ne change
+    assert _schema_version(conn) == 48
+    kept = get_flashcard(old_card)
+    assert kept["front"] == "Que vaut P(B) ?"
+    assert kept["source_page"] is None and kept["source_quote"] is None
+    with conn:
+        conn.execute(
+            "UPDATE flashcards SET source_page = 3, source_quote = 'La loi des probabilités totales…' WHERE id = ?",
+            (old_card,),
+        )
+    assert get_flashcard(old_card)["source_page"] == 3
+
+
+def test_v49_gives_reading_sessions_a_mode_and_a_log(fresh_db, monkeypatch):
+    """Une base v48 avec une séance de lecture : la migration lui donne le mode
+    'etude' (celui d'avant les modes) et crée le journal des changements, qui
+    part avec sa séance. Rejouable."""
+    from db import get_connection, migrations
+    from db.schema import SCHEMA_SQL, ensure_default_user
+
+    conn = get_connection()
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 48)
+    with conn:
+        conn.executescript(SCHEMA_SQL)
+        migrations.run_migrations(conn)
+        ensure_default_user(conn)
+        conn.execute("INSERT INTO documents (path, filename, page_count) VALUES ('/tmp/a.pdf', 'a.pdf', 1)")
+        session = conn.execute("INSERT INTO reading_sessions (document_id) VALUES (1)").lastrowid
+
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 49)
+    with conn:
+        migrations.run_migrations(conn)
+        migrations.run_migrations(conn)  # rejouée : aucune erreur, rien ne change
+    assert _schema_version(conn) == 49
+    assert conn.execute("SELECT mode FROM reading_sessions WHERE id=?", (session,)).fetchone()["mode"] == "etude"
+    with conn:
+        conn.execute("INSERT INTO reading_mode_changes (session_id, mode) VALUES (?, 'lecture')", (session,))
+        conn.execute("DELETE FROM reading_sessions WHERE id=?", (session,))
+    assert conn.execute("SELECT COUNT(*) FROM reading_mode_changes").fetchone()[0] == 0
+
+
+def test_v50_adds_the_intensive_tables_that_follow_their_document(fresh_db, monkeypatch):
+    """Une base v49 : la migration crée le cache des unités, la progression
+    Intensif et la page de départ ; la progression part avec son document.
+    Rejouable."""
+    from db import get_connection, migrations
+    from db.schema import SCHEMA_SQL, ensure_default_user
+
+    conn = get_connection()
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 49)
+    with conn:
+        conn.executescript(SCHEMA_SQL)
+        migrations.run_migrations(conn)
+        ensure_default_user(conn)
+        doc = conn.execute("INSERT INTO documents (path, filename, page_count) VALUES ('/tmp/i.pdf', 'i.pdf', 3)").lastrowid
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 50)
+    with conn:
+        migrations.run_migrations(conn)
+        migrations.run_migrations(conn)  # rejouée : aucune erreur, rien ne change
+    assert _schema_version(conn) == 50
+    with conn:
+        conn.execute(
+            "INSERT INTO intensive_progress (document_id, page, rank, status, page_hash) VALUES (?, 1, 1, 'valid', 'h')",
+            (doc,),
+        )
+        conn.execute("INSERT INTO intensive_documents (document_id, start_page) VALUES (?, 2)", (doc,))
+        conn.execute("INSERT INTO reading_units (content_hash, page, version, units_json) VALUES ('c', 1, 1, '[]')")
+        conn.execute("DELETE FROM documents WHERE id=?", (doc,))
+    assert conn.execute("SELECT COUNT(*) FROM intensive_progress").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM intensive_documents").fetchone()[0] == 0
+
+
+def test_v51_turns_corrected_writings_into_exercises(fresh_db, monkeypatch):
+    """Une base v50 : la migration crée les erreurs-exercices et les questions
+    de langue du quiz, et reprend les erreurs des expressions écrites déjà
+    corrigées — bornées comme les nouvelles ; une correction illisible ou une
+    erreur inutilisable est passée. Rejouée, rien ne double. Les deux tables
+    partent avec leur profil de langue."""
+    import json
+
+    from db import get_connection, migrations
+    from db.schema import SCHEMA_SQL, ensure_default_user
+
+    conn = get_connection()
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 50)
+    with conn:
+        conn.executescript(SCHEMA_SQL)
+        migrations.run_migrations(conn)
+        ensure_default_user(conn)
+        profile = conn.execute("INSERT INTO lang_profiles (user_id, language) VALUES (1, 'espagnol')").lastrowid
+        feedback = {"verdict": "partial", "corrected": "Yo estoy contento.", "errors": [
+            {"original": "es", "correction": "está", "error_type": "conjugaison", "explanation": "Un état."},
+            {"original": "x" * 500, "correction": "y", "error_type": "orthographe", "explanation": ""},
+            {"original": "Yo", "correction": "Yo", "error_type": "genre", "explanation": ""},
+            "pas un objet",
+        ]}
+        for text, status, raw in (
+            ("Hola. Yo es contento.", "ready", json.dumps(feedback)),
+            ("Otra.", "ready", "{illisible"),
+            ("Pendiente.", "pending", json.dumps(feedback)),
+        ):
+            conn.execute(
+                "INSERT INTO lang_writings (profile_id, task_json, text, status, feedback_json) VALUES (?, '{}', ?, ?, ?)",
+                (profile, text, status, raw),
+            )
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 51)
+    with conn:
+        migrations.run_migrations(conn)
+        migrations.run_migrations(conn)  # rejouée : rien ne double
+    assert _schema_version(conn) == 51
+    rows = [dict(r) for r in conn.execute("SELECT * FROM lang_error_items")]
+    assert len(rows) == 1
+    row = rows[0]
+    assert (row["original"], row["correction"], row["sentence"], row["source"], row["occurrences"]) == (
+        "es", "está", "Yo es contento.", "writing", 1)
+    with conn:
+        conn.execute(
+            """INSERT INTO lang_quiz_items (profile_id, language, source_ref, kind, question_type, question, answer)
+               VALUES (?, 'espagnol', 'error:1', 'error_detection', 'qcm', 'Q ?', 'está')""",
+            (profile,),
+        )
+        conn.execute("DELETE FROM lang_profiles WHERE id=?", (profile,))
+    assert conn.execute("SELECT COUNT(*) FROM lang_error_items").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM lang_quiz_items").fetchone()[0] == 0
+
+
+def test_v52_adds_the_daily_reunions_that_follow_their_profile(fresh_db, monkeypatch):
+    """Une base v51 : la migration crée les défis « Retrouvailles », un seul par
+    jour et par langue d'un profil, à l'état borné ; ils partent avec leur profil
+    de langue. Rejouable."""
+    import sqlite3
+
+    from db import get_connection, migrations
+    from db.schema import SCHEMA_SQL, ensure_default_user
+
+    conn = get_connection()
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 51)
+    with conn:
+        conn.executescript(SCHEMA_SQL)
+        migrations.run_migrations(conn)
+        ensure_default_user(conn)
+        profile = conn.execute("INSERT INTO lang_profiles (user_id, language) VALUES (1, 'espagnol')").lastrowid
+    monkeypatch.setattr(migrations, "TARGET_SCHEMA_VERSION", 52)
+    with conn:
+        migrations.run_migrations(conn)
+        migrations.run_migrations(conn)  # rejouée : aucune erreur, rien ne change
+    assert _schema_version(conn) == 52
+    insert = "INSERT INTO lang_reunions (profile_id, language, day, words_json) VALUES (?, 'espagnol', ?, '[]')"
+    with conn:
+        conn.execute(insert, (profile, "2026-12-10"))
+    with pytest.raises(sqlite3.IntegrityError):
+        with conn:
+            conn.execute(insert, (profile, "2026-12-10"))  # un seul défi par jour
+    with pytest.raises(sqlite3.IntegrityError):
+        with conn:
+            conn.execute("UPDATE lang_reunions SET status='gagné' WHERE profile_id=?", (profile,))
+    row = conn.execute("SELECT status, progress_json, finished_at FROM lang_reunions").fetchone()
+    assert (row["status"], row["progress_json"], row["finished_at"]) == ("playing", "[]", None)
+    with conn:
+        conn.execute("DELETE FROM lang_profiles WHERE id=?", (profile,))
+    assert conn.execute("SELECT COUNT(*) FROM lang_reunions").fetchone()[0] == 0

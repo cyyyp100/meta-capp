@@ -111,13 +111,19 @@ def test_health_exempt_from_token(client, launch_token):
     assert client.get("/api/health").status_code == 200
 
 
-def test_token_accepted_via_header_cookie_and_query(client, launch_token):
+def test_token_accepted_via_header_and_query(client, launch_token):
     ok = client.get("/api/library/recent", headers={"x-launch-token": launch_token})
-    assert ok.status_code == 200
-    ok = client.get("/api/library/recent", headers={"cookie": f"nwol_lt={launch_token}"})
     assert ok.status_code == 200
     ok = client.get(f"/api/library/recent?lt={launch_token}")
     assert ok.status_code == 200
+
+
+def test_a_cookie_no_longer_carries_the_token(client, launch_token):
+    """B4 : les cookies ne sont pas isolés par port. Toute page servie par un
+    autre programme de 127.0.0.1 lisait `nwol_lt` (et le recevait dans ses
+    propres requêtes) ; un autre compte pouvait ainsi rejouer le nonce."""
+    res = client.get("/api/library/recent", headers={"cookie": f"nwol_lt={launch_token}"})
+    assert res.status_code == 403
 
 
 def test_wrong_token_rejected(client, launch_token):
@@ -149,7 +155,7 @@ def test_requests_from_another_site_or_local_port_rejected(client, launch_token,
     """Mode navigateur : une page servie par un autre port de 127.0.0.1 est du
     même SITE — notre cookie de nonce part avec son `<img>`, qui n'a pas
     d'Origin. Le navigateur, lui, dit d'où vient la requête."""
-    headers = {"cookie": f"nwol_lt={launch_token}", "sec-fetch-site": site}
+    headers = {"x-launch-token": launch_token, "sec-fetch-site": site}
     assert client.get("/api/library/recent", headers=headers).status_code == 403
     assert client.get(f"/api/library/recent?lt={launch_token}", headers={"sec-fetch-site": site}).status_code == 403
 
@@ -158,7 +164,7 @@ def test_requests_from_another_site_or_local_port_rejected(client, launch_token,
 def test_own_page_and_user_navigation_accepted(client, launch_token, site):
     """`same-origin` : notre propre page ; `none` : adresse tapée, favori,
     `webbrowser.open` de la coque."""
-    headers = {"cookie": f"nwol_lt={launch_token}", "sec-fetch-site": site}
+    headers = {"x-launch-token": launch_token, "sec-fetch-site": site}
     assert client.get("/api/library/recent", headers=headers).status_code == 200
 
 
@@ -178,6 +184,92 @@ def test_fetch_metadata_also_guards_dev_mode(client):
     assert client.get("/api/library/recent", headers={"sec-fetch-site": "same-site"}).status_code == 403
     assert client.get("/api/library/recent", headers={"sec-fetch-site": "same-origin"}).status_code == 200
     assert client.get("/api/health", headers={"sec-fetch-site": "cross-site"}).status_code == 200
+
+
+# ── B4 : preuve d'identité de l'instance ────────────────────────────────────
+
+CHALLENGE = "0123456789abcdef" * 4
+
+
+def test_the_instance_proves_its_token_without_receiving_it(client, launch_token):
+    """Un second lancement interroge l'instance qui tient le port SANS lui
+    présenter le nonce ; elle répond HMAC(nonce, défi)."""
+    from server import security
+
+    res = client.get(f"/api/health/instance?challenge={CHALLENGE}")
+    assert res.status_code == 200
+    assert res.json() == {"proof": security.compute_instance_proof(launch_token, CHALLENGE)}
+    other = security.compute_instance_proof("autre-nonce", CHALLENGE)
+    assert res.json()["proof"] != other
+
+
+def test_the_proof_is_not_a_token(client, launch_token):
+    proof = client.get(f"/api/health/instance?challenge={CHALLENGE}").json()["proof"]
+    assert client.get("/api/library/recent", headers={"x-launch-token": proof}).status_code == 403
+
+
+@pytest.mark.parametrize("challenge", ["", "court", "Z" * 64, "0" * 129, CHALLENGE + "&lt=x"])
+def test_a_malformed_challenge_gets_no_proof(client, launch_token, challenge):
+    from urllib.parse import quote
+
+    res = client.get(f"/api/health/instance?challenge={quote(challenge)}")
+    assert res.status_code == 200 and res.json() == {"proof": None}
+
+
+def test_a_tokenless_dev_server_proves_nothing(client):
+    assert client.get(f"/api/health/instance?challenge={CHALLENGE}").json() == {"proof": None}
+
+
+def test_the_proof_route_stays_open_when_the_database_is_refused():
+    """Une instance qui affiche « Mets à jour Meta-Capp » doit être rouverte."""
+    from server import security
+    from server.database_guard import OPEN_PATHS
+
+    assert security.INSTANCE_PROOF_PATH in OPEN_PATHS
+    assert security.INSTANCE_PROOF_PATH in security.TOKEN_EXEMPT_PATHS
+
+
+# ── B4 : sous Linux, rien pour un autre compte de la machine ────────────────
+
+@pytest.fixture
+def connection_from(monkeypatch):
+    """Simule la réponse de `utils/loopback_owner` pour chaque connexion."""
+    from server import security
+
+    verdict: dict = {"value": None}
+    seen: list = []
+
+    def client_is_trusted(server_end, client_end):
+        seen.append((server_end, client_end))
+        return verdict["value"]
+
+    monkeypatch.setattr(security.loopback_owner, "client_is_trusted", client_is_trusted)
+    return verdict, seen
+
+
+def test_a_connection_from_another_account_is_refused(client, launch_token, connection_from):
+    """Un jeton lu par un autre compte (ligne de commande du navigateur sous
+    Linux) ne lui sert à rien : la connexion elle-même est refusée."""
+    from starlette.websockets import WebSocketDisconnect
+
+    verdict, _seen = connection_from
+    verdict["value"] = False
+    headers = {"x-launch-token": launch_token}
+    assert client.get("/api/library/recent", headers=headers).status_code == 403
+    assert client.get("/api/health").status_code == 403
+    assert client.get("/").status_code == 403
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(f"/api/reader/1/stream?lt={launch_token}"):
+            pass
+
+
+@pytest.mark.parametrize("value", [True, None])
+def test_own_account_or_unknown_owner_passes_to_the_other_guards(client, launch_token, connection_from, value):
+    verdict, seen = connection_from
+    verdict["value"] = value
+    assert client.get("/api/library/recent", headers={"x-launch-token": launch_token}).status_code == 200
+    assert client.get("/api/library/recent").status_code == 403  # le nonce reste exigé
+    assert seen, "la garde n'a pas consulté le propriétaire de la connexion"
 
 
 # ── S2 : confinement de l'import PDF ────────────────────────────────────────

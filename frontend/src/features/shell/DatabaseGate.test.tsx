@@ -85,6 +85,18 @@ describe("DatabaseGate", () => {
     expect(screen.queryByText("application")).not.toBeInTheDocument();
   });
 
+  it("dit qu'une restauration s'est arrêtée en chemin, sans prétendre que rien n'a changé", async () => {
+    vi.spyOn(api, "databaseState").mockResolvedValue({ state: "restore_unfinished" });
+    renderGate();
+    expect(await screen.findByRole("heading", { name: "La restauration ne s'est pas terminée" })).toBeInTheDocument();
+    expect(screen.queryByText(/rien n'a été modifié/)).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Comment faire/ })).toHaveAttribute(
+      "href",
+      "https://github.com/cyyyp100/meta-capp/blob/main/README.fr.md#revenir-à-une-version-précédente",
+    );
+    expect(screen.queryByText("application")).not.toBeInTheDocument();
+  });
+
   it("dit que rien n'a été touché pour un refus d'une autre nature", async () => {
     vi.spyOn(api, "databaseState").mockResolvedValue({ state: "unavailable" });
     renderGate();

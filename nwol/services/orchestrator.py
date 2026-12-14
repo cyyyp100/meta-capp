@@ -64,10 +64,13 @@ def import_pdf(path: str) -> dict:
     adopted = _adopt(doc_path, content_hash, code=False)
     if adopted is not None:
         return adopted
+    # Les chapitres AVANT la ligne du document : un import qui échoue en route
+    # (PDFium occupé par un autre document, B5) ne laisse rien derrière lui.
+    chapters = build_chapter_index(doc_path)
     doc_id = upsert_document(
         doc_path, filename, page_count, "pdfium_scroll", has_toc, content_hash=content_hash,
     )
-    save_chapters(doc_id, build_chapter_index(doc_path))
+    save_chapters(doc_id, chapters)
     pdf_rag.clear_index(doc_id)  # réimport sous le même chemin : l'index mémoire est périmé
     generate_document_digest(doc_id, filename)
 

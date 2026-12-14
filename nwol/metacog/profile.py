@@ -35,8 +35,13 @@ def update_profile(
     session_id: int | None,
     confidence: float | dict[str, float] = 1.0,
     practice_session_id: int | None = None,
+    count_session: bool = True,
 ) -> dict:
     """Fait glisser le profil vers les jauges d'une séance (EMA, α adaptatif).
+
+    `count_session=False` : la séance ne compte pas dans `sessions_count` (une
+    lecture surtout en mode Lecture, lot D) et ne fait pas baisser l'α des
+    suivantes.
 
     `confidence` corrige le poids par la quantité de mesure de CETTE séance : un
     nombre pour toute la séance (lecture), ou un poids par critère (séance de
@@ -78,5 +83,5 @@ def update_profile(
             practice_session_id=practice_session_id,
         )
 
-    update_profile_values(user_id, updates, increment_sessions=True)
+    update_profile_values(user_id, updates, increment_sessions=count_session)
     return ensure_profile(user_id)

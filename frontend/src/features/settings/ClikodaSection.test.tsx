@@ -17,14 +17,14 @@ function preferences(model = "auto"): PreferencesPayload {
   return {
     preferences: {
       theme: "light", density: "comfortable", text_size: "normal", updates_check: "false",
-      tour_done: "true", entry_sas_s: "60", lang_pro_note_dismissed: "false", llm_model: model, llm_economy: "auto", llm_tiny_note_dismissed: "false",
+      tour_done: "true", entry_sas_s: "60", lang_pro_note_dismissed: "false", llm_model: model, llm_economy: "auto", llm_tiny_note_dismissed: "false", reading_mode: "etude", assistant_submode: "normal",
     },
     // Le vocabulaire vient du serveur (la table `LLM_MODELS`), pas du composant.
     choices: {
       theme: [], density: [], text_size: [], updates_check: [], tour_done: [],
       entry_sas_s: [], lang_pro_note_dismissed: [],
       llm_model: ["auto", "gemma4:e2b", "gemma4:e4b", "gemma4:31b"],
-      llm_economy: ["auto", "on", "off"], llm_tiny_note_dismissed: [],
+      llm_economy: ["auto", "on", "off"], llm_tiny_note_dismissed: [], reading_mode: ["lecture", "etude"], assistant_submode: ["discret", "normal", "coach"],
     },
     lang: "fr", supported_langs: ["fr", "en"], user: { id: 1, name: "Élève" },
   };

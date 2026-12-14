@@ -368,3 +368,66 @@ export interface DiffOp {
   op: "equal" | "missing" | "extra";
   text: string;
 }
+
+// ── « Retrouvailles », le défi de vocabulaire du jour (lot J) ────────────────
+// Miroir de services/lang_reunion.py : le serveur choisit les mots, juge les
+// essais et décide de ce qui se dévoile ; l'écran affiche.
+
+/** Un mot du défi. Ouvert : son indice, sa taille, ce qui en est dévoilé —
+ *  jamais sa réponse, qui reste côté serveur. Retrouvé ou perdu : la réponse. */
+export interface ReunionWord {
+  index: number;
+  kind: "lexicon" | "error";
+  state: "open" | "found" | "lost";
+  /** Lettres à retrouver ; en mandarin (`characters`), caractères du mot. */
+  size: number;
+  unit: "letters" | "characters";
+  /** Essais manqués, dans l'ordre. */
+  tries: string[];
+  /** Mot du lexique : son sens. */
+  hint?: string;
+  /** Erreur : la phrase de l'apprenant, le passage fautif masqué (`____`). */
+  sentence?: string;
+  /** Erreur : ce qu'il avait écrit. */
+  wrote?: string;
+  /** Mot ouvert : le début dévoilé (une lettre par essai manqué). */
+  shown?: string;
+  attempts_left?: number;
+  /** Mot retrouvé ou perdu. */
+  answer?: string;
+  pron?: string;
+  /** Retrouvé par un autre mot de même sens : ce qui a été écrit. */
+  found_as?: string;
+  /** Erreur retrouvée ou perdue : l'explication de sa correction. */
+  explanation?: string;
+}
+
+export interface ReunionView {
+  id: number;
+  language: string;
+  day: string;
+  family: FeuilletonStatus["family"];
+  rtl: boolean;
+  status: "playing" | "done";
+  found: number;
+  total: number;
+  attempts: number;
+  words: ReunionWord[];
+}
+
+/** `GET /api/lang/{language}/reunion` : le défi du jour s'il a commencé ;
+ *  sinon combien de mots il aurait (`playable`), à comparer à `min_words`. */
+export interface ReunionToday {
+  reunion: ReunionView | null;
+  playable: number | null;
+  min_words: number;
+}
+
+/** Ce qu'a donné un essai : `near` (juste aux accents près) et `repeat` (déjà
+ *  essayé) ne coûtent pas d'essai. */
+export type ReunionOutcome = "found" | "near" | "repeat" | "miss" | "lost";
+
+export interface ReunionPlay {
+  reunion: ReunionView;
+  outcome: ReunionOutcome;
+}

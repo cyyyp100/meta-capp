@@ -110,6 +110,12 @@ OLLAMA_TASK_OPTIONS: dict[str, dict] = {
     # plafond de 220 et arrivaient coupées en plein JSON. Prompt ~1700 tokens.
     "assistant_intervention":   {"num_ctx": 3072, "num_predict": 320, "temperature": 0.1},
     "flashcard_standalone":     {"num_ctx": 3072, "num_predict": 260, "temperature": 0.1},
+    # Cartes proposées sur une sélection du lecteur (B8) : 1 à 3 cartes, le
+    # passage plafonné à SELECTION_CARD_QUOTE_MAX_CHARS.
+    "flashcard_selection":      {"num_ctx": 3072, "num_predict": 420, "temperature": 0.2},
+    # Questions d'une page en Intensif (lot G) : une par unité (au plus
+    # INTENSIVE_UNITS_PER_PAGE_MAX), surtout des QCM avec leur explication.
+    "intensive_questions":      {"num_ctx": 6144, "num_predict": 1100, "temperature": 0.2},
     # Règles de langue d'une carte manuelle (services/flashcards) : six champs
     # courts en JSON structuré, ~60 tokens — le double pour ne jamais couper.
     # Prompt ~500 tokens au pire (deux faces de MANUAL_CARD_LANG_MAX_CHARS).
@@ -210,6 +216,10 @@ OLLAMA_TASK_OPTIONS: dict[str, dict] = {
     # ~300 tokens lus, 64 écrits — assez pour mesurer, trop peu pour attendre.
     "calibration":              {"num_ctx": 2048, "num_predict": 64, "temperature": 0.1},
 }
+# La même génération que `intensive_questions`, lancée EN FOND (page suivante,
+# page de reprise) : son propre libellé pour que la file la suspende en mode
+# économe (OLLAMA_BACKGROUND_TASKS) ; mêmes options, même prompt.
+OLLAMA_TASK_OPTIONS["intensive_prefetch"] = OLLAMA_TASK_OPTIONS["intensive_questions"]
 
 # ── Catalogue des modèles ─────────────────────────────────────────────────────
 # Le modèle n'est plus un nom en dur : c'est une donnée. Cette table est le SEUL
@@ -448,7 +458,14 @@ OLLAMA_BACKGROUND_TASKS: frozenset[str] = frozenset({
     "lang_episode_text", "lang_episode_text_hanzi",
     "lang_episode_glossary", "lang_episode_glossary_pron", "lang_episode_notes_point",
     "lang_point_lesson", "lang_weekly_analysis",
+    "intensive_prefetch",
 })
+# Libellé de la préparation EN FOND des questions de l'Intensif (page suivante,
+# page de reprise à l'ouverture) : une vraie tâche de la file
+# (OLLAMA_TASK_OPTIONS), suspendue en mode économe comme les autres tâches de
+# fond. La question qu'on attend, elle, reste `intensive_questions`, servie au
+# premier plan (question de secours après INTENSIVE_QUESTION_WAIT_S).
+INTENSIVE_PREFETCH_TASK = "intensive_prefetch"
 
 
 def _slowdown() -> tuple[float, float]:
@@ -753,6 +770,16 @@ LANG_LEGACY_WEAK_POINTS = 5             # points faibles transmis au prompt
 LANG_LEGACY_REVISION_DUE_CARDS = 8      # cartes dues ajoutées à un créneau de révision
 
 # ── Module Langues, méthode « feuilleton » (langues du pilote) ────────────────
+# Centres d'intérêt de l'accueil d'une langue : saisis par l'élève, envoyés au
+# modèle (bible du feuilleton). Au plus LANG_INTERESTS_MAX, chacun coupé à
+# LANG_INTEREST_MAX_CHARS caractères, sans doublon (casse et accents ignorés,
+# B9). Une requête ne peut en porter plus de LANG_INTERESTS_REQUEST_MAX, ni un
+# centre d'intérêt de plus de LANG_INTEREST_REQUEST_MAX_CHARS caractères. Le cas
+# maximal est dans tests/services/test_lang_prompt_budget.py.
+LANG_INTERESTS_MAX = 8
+LANG_INTEREST_MAX_CHARS = 40
+LANG_INTERESTS_REQUEST_MAX = 32
+LANG_INTEREST_REQUEST_MAX_CHARS = 200
 # Une séance = un épisode d'un feuilleton, écrit autour d'UN point du programme.
 # Tout ce qui suit est lu par services/lang_{runs,episodes,progress,activity}.py
 # et nulle part ailleurs redéfini. Valeurs de DÉPART, à calibrer pendant le
@@ -1023,6 +1050,51 @@ LANG_WRITING_ERROR_TYPES: tuple[str, ...] = (
     "genre", "accord", "conjugaison", "ordre des mots", "préposition", "faux-ami", "orthographe",
     "registre", "vocabulaire",
 )
+# G7 — les erreurs deviennent des exercices, sans IA (services/lang_errors.py,
+# services/lang_quiz.py). Une erreur corrigée (écrit, production courte) est
+# gardée si son passage fautif et sa correction tiennent entre
+# LANG_ERROR_MIN_CHARS et LANG_ERROR_MAX_CHARS (au-delà, ce n'est plus une
+# « forme » à choisir) ; sa phrase et son explication sont bornées — c'est une
+# sortie du modèle. LANG_ERRORS_PER_RUN items « la bonne forme » tirés des
+# erreurs rejoignent les reprises et les bilans. La page Quiz sert, pour une
+# langue, au plus LANG_QUIZ_POOL questions préparées (erreurs, formes des
+# leçons, remises en ordre, LANG_QUIZ_VOCAB_MAX mots du lexique), à
+# identifiants décalés de LANG_QUIZ_ID_OFFSET (sur le modèle de
+# db/quiz_questions.STATIC_ID_OFFSET, 1 000 000) : la copie du serveur fait foi.
+LANG_ERROR_MIN_CHARS = 1
+LANG_ERROR_MAX_CHARS = 60
+LANG_ERROR_SENTENCE_MAX_CHARS = 240
+LANG_ERROR_EXPLANATION_MAX_CHARS = 300
+LANG_ERRORS_PER_RUN = 3
+LANG_QUIZ_ID_OFFSET = 2_000_000
+LANG_QUIZ_ID_SPAN = 1_000_000
+LANG_QUIZ_POOL = 60
+LANG_QUIZ_VOCAB_MAX = 20
+# Lot J — « Retrouvailles », le défi de vocabulaire du jour (services/lang_reunion.py).
+# Chaque jour, par langue, LANG_REUNION_WORDS mots que l'apprenant a rencontrés
+# (lexique) ou mal écrits (au plus LANG_REUNION_ERROR_WORDS de ses erreurs, prises
+# parmi les LANG_REUNION_ERROR_POOL qui ont le plus besoin d'être retravaillées),
+# chacun avec un indice de sens ; pas de défi sous LANG_REUNION_MIN_WORDS mots
+# jouables. Un mot servi ne revient pas avant LANG_REUNION_REPEAT_DAYS jours.
+# LANG_REUNION_ATTEMPTS essais par mot : chaque essai manqué dévoile une lettre,
+# puis le mot. Un mot jouable tient entre LANG_REUNION_MIN_LEN et
+# LANG_REUNION_MAX_LEN lettres ; un autre mot du lexique de même sens est
+# accepté aussi (LANG_REUNION_SYNONYMS_MAX au plus). Une réponse est coupée à
+# LANG_REUNION_ANSWER_MAX_CHARS, un indice (sortie du modèle : sens du lexique,
+# phrase d'une erreur) à LANG_REUNION_HINT_MAX_CHARS. Un défi gardé en base qui
+# dépasse LANG_REUNION_STORED_MAX_CHARS (une sauvegarde restaurée) n'est pas lu.
+LANG_REUNION_WORDS = 6
+LANG_REUNION_ERROR_WORDS = 2
+LANG_REUNION_ERROR_POOL = 40
+LANG_REUNION_MIN_WORDS = 3
+LANG_REUNION_REPEAT_DAYS = 14
+LANG_REUNION_ATTEMPTS = 3
+LANG_REUNION_MIN_LEN = 2
+LANG_REUNION_MAX_LEN = 24
+LANG_REUNION_SYNONYMS_MAX = 4
+LANG_REUNION_ANSWER_MAX_CHARS = 60
+LANG_REUNION_HINT_MAX_CHARS = 200
+LANG_REUNION_STORED_MAX_CHARS = 20_000
 
 # C6 — acquisition (mot, puis signe d'écriture). Un mot est acquis après N
 # reconnaissances (lu au passage 2 sans le toucher, ou bien répondu dans un jeu)
@@ -1135,6 +1207,59 @@ READING_SPEED_INITIAL_MS = 500
 # Chapitres heuristiques (si pas de TOC)
 DEFAULT_PAGES_PER_CHAPTER = 10
 
+# ── Entrées hostiles : PDF importés et sorties du modèle (lot B, B5) ─────────
+# Un PDF vient de son auteur, et le modèle peut recopier ce PDF : ni leur
+# taille ni leur forme ne sont crues. Chaque borne a son test sur une entrée
+# hostile (tests/services/test_hostile_inputs.py). Write-up :
+# architecture/36-entrees-hostiles.md.
+#
+# Rendu d'une page. PDFium ne plafonne pas la taille d'une page (mesuré : une
+# page de 200 000 points passe telle quelle) et le bitmap se dimensionne sur
+# elle, vignette de la bibliothèque comprise. Au-delà du budget, l'échelle
+# baisse jusqu'à le tenir : l'image est moins fine, jamais refusée. 40 Mpx :
+# une page A3 au zoom maximal du lecteur (6) en fait 36.
+PDF_RENDER_MAX_PIXELS = 40_000_000
+# Verrou PDFium (pdf_viewer/engine.py). Un accès qui attend le verrou plus de
+# PDFIUM_LOCK_WAIT_S abandonne (`PdfiumBusy`, 503 côté HTTP) au lieu d'attendre
+# sans fin derrière un document lent : un PDF de 3 Ko fait de formulaires
+# imbriqués tient PDFium plus de 40 s sur UNE page (mesuré le 2026-12-08), et
+# chaque requête d'image qui attend garde un fil du serveur. Au plus
+# PDFIUM_MAX_WAITERS accès attendent à la fois ; les suivants abandonnent tout
+# de suite : sur les 40 fils du serveur (anyio), au moins 15 restent aux autres
+# routes. 24 : le lecteur qui défile demande l'image, les mots et le texte de
+# plusieurs pages ensemble, une quinzaine d'accès au plus.
+PDFIUM_LOCK_WAIT_S = 20.0
+PDFIUM_MAX_WAITERS = 24
+# Un accès qui garde le verrou plus longtemps que PDFIUM_SLOW_HOLD_S marque son
+# document « lent », sur disque : sa vignette n'est plus rendue d'office, même
+# après un redémarrage (le travail en cours ne s'interrompt pas, PDFium n'offre
+# aucun moyen de l'arrêter). L'ouvrir dans le lecteur reste possible.
+PDFIUM_SLOW_HOLD_S = 15.0
+# Pages lues par prise du verrou dans un passage sur tout le document (index
+# des chapitres, index de recherche, index du RAG) : une image demandée pendant
+# ce temps attend au plus un lot.
+PDFIUM_BATCH_PAGES = 25
+# Sommaire natif : entrées lues au plus, et longueur d'un titre. Titres trouvés
+# par la taille de police : candidats gardés au plus. Le dédoublonnage est
+# linéaire, ces plafonds bornent ce qui part en base et dans les prompts.
+PDF_TOC_MAX_ENTRIES = 2000
+PDF_TOC_TITLE_MAX_CHARS = 300
+CHAPTER_MAX_CANDIDATES = 2000
+# Réparation des formules (core/math_text.py) sur une sortie du modèle ou une
+# carte : un texte plus long est rendu tel quel. Les champs réparés (question,
+# choix, réponse attendue, cartes) font quelques centaines de caractères.
+MATH_REPAIR_MAX_CHARS = 4000
+# Objets d'une page parcourus au plus pour savoir ce qu'elle montre (B6,
+# `PdfDocument.page_visuals`) : au-delà, la page compte comme une figure.
+PAGE_OBJECTS_MAX = 4000
+# Nom de base d'une police (`PdfDocument.page_visuals`), taille annoncée par
+# l'auteur du PDF : au-delà, le nom est ignoré (pas de tampon de cette taille).
+PDF_FONT_NAME_MAX_BYTES = 512
+# Lecture du JSON d'une sortie du modèle (llm/schema_json.py) : départs `{` / `[`
+# essayés au plus pour trouver une valeur équilibrée. La valeur utile est en
+# tête ; une réponse faite de crochets coûtait un parcours par caractère.
+LLM_JSON_MAX_STARTS = 64
+
 # ── Bibliothèque : dossiers utilisateur et classification automatique ────────
 # Profondeur maximale de l'arbre : au-delà, le rail latéral n'est plus lisible
 # et un déplacement à la souris devient irrattrapable.
@@ -1224,7 +1349,7 @@ if not getattr(sys, "frozen", False):
     if _db_override:
         DB_PATH = str(Path(_db_override).expanduser().resolve())
 
-DB_SCHEMA_VERSION = 47
+DB_SCHEMA_VERSION = 52
 # Copies de la base prises avant chaque montée de version (db/backups.py), dans
 # `backups/` à côté de la base. Les plus récentes sont gardées, les autres
 # effacées : chacune est un double complet des données de l'élève.
@@ -1242,6 +1367,72 @@ LOG_BACKUP_COUNT = 5
 # (tests/services/test_intervention.py).
 ASSISTANT_MODES = ("discret", "normal", "coach")
 ASSISTANT_DEFAULT_MODE = "normal"
+
+
+# ── Modes de lecture (lot D) : SOURCE DE VÉRITÉ UNIQUE ───────────────────────
+# Le mode se règle une fois pour toute l'appli (préférence `reading_mode`, dans
+# l'en-tête de la bibliothèque ; le badge du lecteur change le même réglage).
+# Chaque mode dit ce que vit la séance ; le code lit ces drapeaux, jamais le nom
+# du mode (`services/reading_modes`, servis au frontend par /api/reading-modes).
+@dataclass(frozen=True)
+class ReadingMode:
+    key: str
+    # Sas d'entrée (révision éclair, accroche) et sas de sortie (réflexion,
+    # bilan, repos qui suit).
+    entry_sas: bool
+    exit_sas: bool
+    # Clikoda pose des questions (« Quiz-moi » compris), et en pose d'elle-même
+    # (politique d'intervention, questions bloquantes comprises).
+    questions: bool
+    spontaneous: bool
+    # Cartes créées d'office après une bonne réponse.
+    auto_flashcards: bool
+    # Poids de la séance sur le profil long terme (un quiz pèse 0,5 :
+    # PROFILE_SESSION_KIND_WEIGHT), et si elle compte dans `sessions_count`,
+    # qui fait baisser l'α des séances suivantes : une séance qui mesure peu ne
+    # doit pas ralentir ce qu'apprennent les autres.
+    profile_weight: float
+    counts_as_session: bool
+    # Sous-modes de Clikoda permis (ASSISTANT_MODES) ; vide : pas de sélecteur.
+    submodes: tuple[str, ...]
+    # Intensif (lot G) : la compréhension se valide unité par unité. Plafonds
+    # par séance (G6) : réponses qui font bouger les jauges, cartes d'office.
+    intensive: bool = False
+    gauge_answers_max: int | None = None
+    auto_cards_max: int | None = None
+
+
+READING_MODES: dict[str, ReadingMode] = {
+    # Lecture : ni sas, ni question, ni flashcard automatique. Clikoda répond si
+    # on lui demande ; la flashcard depuis une sélection reste là. La séance
+    # compte dans le temps de lecture, la série de jours et « Ma progression ».
+    "lecture": ReadingMode(
+        "lecture", entry_sas=False, exit_sas=False, questions=False, spontaneous=False,
+        auto_flashcards=False, profile_weight=0.25, counts_as_session=False, submodes=(),
+    ),
+    # Étude : le comportement d'avant les modes.
+    "etude": ReadingMode(
+        "etude", entry_sas=True, exit_sas=True, questions=True, spontaneous=True,
+        auto_flashcards=True, profile_weight=1.0, counts_as_session=True, submodes=ASSISTANT_MODES,
+    ),
+}
+# Intensif (lot G) : on lit page par page, une unité à la fois (pdf_viewer/units),
+# et chaque unité se valide par une question ; les deux sas de l'Étude restent.
+# « Je bloque » s'offre après INTENSIVE_STUCK_AFTER réponses fausses : la page
+# est validée, l'unité marquée « à revoir ». Données justes (G6) : au plus
+# INTENSIVE_GAUGE_ANSWERS_MAX réponses d'une séance font bouger les jauges, au
+# plus INTENSIVE_AUTO_CARDS_MAX cartes d'office, et seulement pour une idée clé.
+INTENSIVE_STUCK_AFTER = 2
+INTENSIVE_GAUGE_ANSWERS_MAX = 12
+INTENSIVE_AUTO_CARDS_MAX = 5
+READING_MODES["intensif"] = ReadingMode(
+    "intensif", entry_sas=True, exit_sas=True, questions=True, spontaneous=False,
+    auto_flashcards=True, profile_weight=1.0, counts_as_session=True, submodes=(),
+    intensive=True, gauge_answers_max=INTENSIVE_GAUGE_ANSWERS_MAX, auto_cards_max=INTENSIVE_AUTO_CARDS_MAX,
+)
+READING_MODE_DEFAULT = "etude"
+# Les modes proposés à l'élève, dans cet ordre (l'Intensif depuis G9).
+READING_MODES_VISIBLE: tuple[str, ...] = ("lecture", "etude", "intensif")
 # Cadence relevée de deux minutes (retour terrain : les questions arrivaient
 # trop serrées, même en coach) — le cooldown global est le temps minimal entre
 # deux interventions, quelle que soit la page.
@@ -1370,6 +1561,64 @@ READING_ESTIMATE_DEFAULT_PAGE_S = 120.0
 READING_ESTIMATE_MIN_PAGES = 5       # échantillons pour se fier à une médiane
 READING_ESTIMATE_WINDOW = 200        # échantillons récents gardés (l'allure change)
 
+# ── Image de la page jointe au modèle (lot B, B6) ───────────────────────────
+# L'image d'une page coûte du temps (encodage de la vision, ~270 tokens) et
+# n'apporte rien sur une page de texte bien extrait. Elle n'est jointe que si la
+# page en a besoin (`services/assistant.page_needs_image`) :
+#   - peu de texte extrait (page scannée, page de titre, figure pleine page) ;
+#   - une figure : images couvrant une part de la page, ou des tracés (schémas,
+#     courbes, tableaux à filets) ;
+#   - des formules : caractères mathématiques dans le texte, ou objets texte en
+#     police mathématique (CMMI, CMSY… : l'extraction d'une formule LaTeX est
+#     souvent illisible).
+# Réglé sur les 131 pages de doc_test/CS_report_template.pdf (2026-12-08) : 37
+# pages gardent l'image (2 sans texte, 13 à figures, 26 à formules), 94 pages de
+# texte s'en passent ; comparaison à l'aveugle dans architecture/37.
+PAGE_IMAGE_MIN_TEXT_CHARS = 200
+PAGE_IMAGE_MIN_FIGURE_AREA = 0.05
+PAGE_IMAGE_MIN_PATHS = 20
+PAGE_IMAGE_MATH_CHAR_RATIO = 0.02
+PAGE_IMAGE_MATH_FONT_SHARE = 0.08
+
+# ── Mode Intensif (lot G) ────────────────────────────────────────────────────
+# Les unités de lecture d'une page (pdf_viewer/units.py) : un paragraphe, à
+# défaut un tiers de page. Une unité plus courte que INTENSIVE_UNIT_MIN_CHARS
+# rejoint sa voisine ; une page en a au plus INTENSIVE_UNITS_PER_PAGE_MAX ; un
+# bloc sans paragraphe repéré au-delà de INTENSIVE_UNIT_MAX_CHARS est coupé en
+# tiers. Réglé au banc de G1 (architecture/bancs/39-unites-de-lecture/).
+INTENSIVE_UNIT_MIN_CHARS = 160
+INTENSIVE_UNIT_MAX_CHARS = 1800
+INTENSIVE_UNITS_PER_PAGE_MAX = 6
+# Bornes de travail (entrées hostiles, cf. architecture/36) : où en est
+# l'Intensif (services/intensive.state) lit au plus INTENSIVE_SCAN_PAGES_MAX
+# pages pas encore découpées par appel — une longue suite de pages sans texte
+# (scans) se découvre en plusieurs fois, l'interface redemande ; au plus
+# INTENSIVE_PREPARE_PENDING_MAX pages préparées en fond à la fois (la question
+# qu'on attend, elle, se prépare toujours) ; les questions de
+# INTENSIVE_QUESTION_CACHE_PAGES pages gardées en mémoire.
+INTENSIVE_SCAN_PAGES_MAX = 30
+INTENSIVE_PREPARE_PENDING_MAX = 2
+INTENSIVE_QUESTION_CACHE_PAGES = 16
+# Essai réel (G8) : une page de questions prend une à trois minutes à un modèle
+# local. Une question demandée avant que sa page soit prête attend au plus
+# INTENSIVE_QUESTION_WAIT_S, puis reçoit la question de secours (QCM à trous,
+# corrigé sur place) ; la préparation continue pour les unités suivantes.
+INTENSIVE_QUESTION_WAIT_S = 5.0
+
+# ── Partage local (lot D, D6) ────────────────────────────────────────────────
+# Une carte dessinée sur la machine (services/share.py), copiée ou enregistrée
+# dans Téléchargements/Meta-Capp, jamais envoyée nulle part. Les six règles du
+# plan : sens unique, rien sur le réseau, aperçu exact, aucune donnée cachée,
+# écriture sans écrasement dans un seul dossier, mention « Fait avec Meta-Capp »
+# (et « Généré avec l'aide d'une IA » sur ce que Clikoda a écrit).
+SHARE_KINDS: tuple[str, ...] = ("quiz", "lang_error", "exchange", "flashcard")
+SHARE_WIDTH = 1080              # largeur de la carte, en pixels
+SHARE_FIELD_MAX_CHARS = 1200    # un champ de carte au plus (coupé au-delà)
+SHARE_FOLDER = "Meta-Capp"      # sous ~/Downloads (Téléchargements)
+# Cartes partagées dont le contenu vient de Clikoda : la mention IA y est
+# toujours. Une flashcard la porte selon sa source (voir services/share.py).
+SHARE_AI_KINDS: tuple[str, ...] = ("quiz", "lang_error", "exchange")
+
 # ── Recherche dans le document (Ctrl/Cmd+F du lecteur) ───────────────────────
 # Insensible aux accents et à la casse, à travers les mots coupés en fin de
 # ligne (services/reader_find.py). Une lettre seule trouverait toutes les
@@ -1449,6 +1698,8 @@ WARMUP_MAX_ATTENTION_COST = 5.0
 # lecture et une séance de langue font apprendre, un quiz vérifie ce qui a été
 # appris — il pèse moins. Valeurs dans [0, 1]. Lu par
 # `services/session.nudge_metacog_profile`, l'unique finalisation.
+# Une lecture pèse selon son mode (READING_MODES, `profile_weight`) : la valeur
+# « reading » ici n'est que celle d'une séance sans mode connu.
 PROFILE_SESSION_KIND_WEIGHT: dict[str, float] = {"reading": 1.0, "lang": 1.0, "quiz": 0.5}
 
 # ── Séances de pratique : le quiz et les langues font bouger les jauges ──────
@@ -1539,6 +1790,26 @@ LANG_SKILL_TARGET_GAUGES: dict[str, tuple[str, ...]] = {
 # rendu de bout en bout. Vide = tirage adaptatif normal.
 #   MC_FORCE_QUESTION_TYPE=ordering python main.py mon.pdf
 FORCE_QUESTION_TYPE = os.getenv("MC_FORCE_QUESTION_TYPE", "").strip().lower()
+# QCM corrigés tout de suite (lot B, B7) : la question arrive avec son
+# explication et la carte proposée, écrites par le modèle — une entrée non
+# fiable, bornée. Une explication plus longue est coupée ; une carte plus longue
+# est écartée (la question reste).
+QUESTION_EXPLANATION_MAX_CHARS = 600
+QUESTION_FLASHCARD_MAX_CHARS = 400
+# Questions de l'Intensif (lot G, `parse_intensive_questions`), sorties du
+# modèle : une question ou une réponse attendue plus longue est écartée, un
+# choix de QCM plus long écarte la question (il serait gardé et affiché tel quel).
+INTENSIVE_QUESTION_MAX_CHARS = 1000
+INTENSIVE_CHOICE_MAX_CHARS = 300
+# Flashcard depuis une sélection (lot B, B8). Le passage vient du PDF : il peut
+# porter des consignes adressées au modèle, et sa longueur est plafonnée côté
+# serveur, pas seulement dans l'interface. Au plus SELECTION_CARD_MAX_CARDS
+# cartes par passage ; un recto ou un verso plus long que
+# SELECTION_CARD_FIELD_MAX_CHARS est refusé (écrit par l'élève) ou écarté
+# (proposé par le modèle).
+SELECTION_CARD_QUOTE_MAX_CHARS = 1500
+SELECTION_CARD_FIELD_MAX_CHARS = 400
+SELECTION_CARD_MAX_CARDS = 3
 
 # ── Quiz ─────────────────────────────────────────────────────────────────────
 # Longueur d'une session, saisie au nombre près par l'apprenant dans l'écran de

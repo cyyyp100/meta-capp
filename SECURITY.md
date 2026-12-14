@@ -4,8 +4,10 @@
 
 Meta-Capp is a **local-first desktop application**. The FastAPI backend binds to
 `127.0.0.1:8756` and is embedded in the desktop shell; every API call and WebSocket must
-carry a per-launch token, and requests from another origin or another local site are
-refused. The app talks to a local Ollama instance on `127.0.0.1:11434`. There is no
+carry a per-launch token (in a header or the URL, never in a cookie, which every port of
+127.0.0.1 shares), and requests from another origin or another local site are refused.
+The native window only ever shows the app. The app talks to a local Ollama instance on
+`127.0.0.1:11434`. There is no
 account, no telemetry, no remote API. All learner data — documents, sessions, answers,
 gauges, flashcards — lives in a local SQLite database (`data/nwol.db` in development,
 the OS application-data directory when packaged).
@@ -17,10 +19,20 @@ version number is kept, the download URL is hard-coded, redirects are not follow
 TLS is always verified.
 
 That shapes what counts as a vulnerability here: anything that makes the app process
-untrusted input unsafely (a malicious PDF or source file, a hostile update response),
-exposes the local server or database beyond the machine, lets a web page reach the local
-API or the native bridge, leaks data off the device, or lets an imported document
-influence execution.
+untrusted input unsafely (a malicious PDF or source file, a restored backup, a hostile
+update response), exposes the local server or database beyond the machine, lets a web
+page reach the local API or the native bridge, leaks data off the device, or lets an
+imported document influence execution.
+
+**Other accounts on the same computer are in scope.** A family computer or a school
+machine often has several accounts, and they all share `127.0.0.1`. Another account must
+not reach a learner's data or session through the local server, take over the app's
+window by holding its port first, or read what the app sends to Ollama. A second launch
+reopens a running instance only once it proves it knows that instance's token; on Linux,
+the server refuses connections that the kernel shows as opened by another account, and the
+app sends nothing to an Ollama that the kernel shows as run by another account. **Known limit:** on macOS and Windows, an Ollama
+started by another account and holding `127.0.0.1:11434` is not detected — the app would
+use it, as it uses an Ollama shared between the accounts of a family Mac.
 
 ## Supported versions
 
@@ -63,8 +75,10 @@ credited in the release notes unless they prefer to stay anonymous.
 
 ## Out of scope
 
-- Vulnerabilities that require an attacker to already have local user-level access to
-  the machine, or physical access to it.
+- Vulnerabilities that require code already running as the learner's own account (it
+  can read the database directly), administrator or root access, or physical access to
+  the machine. Another, ordinary account on the same computer is **in scope** (see
+  above).
 - The local SQLite database being readable by the user who owns it — this is by design.
 - Findings from automated scanners with no demonstrated impact.
 - Issues in Ollama, the models it serves, or other upstream dependencies; report those

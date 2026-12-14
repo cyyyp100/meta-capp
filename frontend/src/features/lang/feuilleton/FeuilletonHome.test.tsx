@@ -27,8 +27,8 @@ function status(extra: Partial<FeuilletonStatus> = {}): FeuilletonStatus {
 
 function preferences(dismissed: "true" | "false"): PreferencesPayload {
   return {
-    preferences: { theme: "light", density: "comfortable", text_size: "normal", updates_check: "false", tour_done: "true", entry_sas_s: "60", lang_pro_note_dismissed: dismissed , llm_model: "auto", llm_economy: "auto", llm_tiny_note_dismissed: "false"},
-    choices: { theme: [], density: [], text_size: [], updates_check: [], tour_done: [], entry_sas_s: [], lang_pro_note_dismissed: [], llm_model: ["auto"], llm_economy: ["auto", "on", "off"], llm_tiny_note_dismissed: [] },
+    preferences: { theme: "light", density: "comfortable", text_size: "normal", updates_check: "false", tour_done: "true", entry_sas_s: "60", lang_pro_note_dismissed: dismissed , llm_model: "auto", llm_economy: "auto", llm_tiny_note_dismissed: "false", reading_mode: "etude", assistant_submode: "normal"},
+    choices: { theme: [], density: [], text_size: [], updates_check: [], tour_done: [], entry_sas_s: [], lang_pro_note_dismissed: [], llm_model: ["auto"], llm_economy: ["auto", "on", "off"], llm_tiny_note_dismissed: [], reading_mode: ["lecture", "etude"], assistant_submode: ["discret", "normal", "coach"] },
     lang: "fr", supported_langs: ["fr", "en"], user: { id: 1, name: "Élève" },
   };
 }
@@ -75,6 +75,7 @@ describe("FeuilletonHome", () => {
       ...preferences(patch.lang_pro_note_dismissed ? "true" : "false"),
     }));
     vi.spyOn(api, "feuilletonEnsureNext").mockResolvedValue({ relaunched: [], generating: false });
+    vi.spyOn(api, "reunionToday").mockResolvedValue({ reunion: null, playable: 0, min_words: 3 });
   });
   afterEach(() => vi.restoreAllMocks());
 
@@ -145,6 +146,39 @@ describe("FeuilletonHome", () => {
     // Lisiblement inactive : atténuée, et le curseur le dit.
     expect(library).toHaveStyle({ opacity: "0.45", cursor: "not-allowed" });
     expect(library).toHaveAttribute("title", expect.stringMatching(/premier épisode|first episode/i));
+  });
+
+  it("« Retrouvailles » reste inactive tant qu'il manque des mots, et dit pourquoi", async () => {
+    vi.spyOn(api, "preferences").mockResolvedValue(preferences("true"));
+    vi.spyOn(api, "feuilletonStatus").mockResolvedValue(status());
+    vi.spyOn(api, "reunionToday").mockResolvedValue({ reunion: null, playable: 2, min_words: 3 });
+    await renderHome();
+    const button = await screen.findByRole("button", { name: /^retrouvailles$|^reunions$/i });
+    await act(async () => undefined);
+    expect(button).toBeDisabled();
+    expect(button).toHaveStyle({ opacity: "0.45", cursor: "not-allowed" });
+    expect(button).toHaveAttribute("title", expect.stringMatching(/joue un épisode|play an episode/i));
+    expect(api.reunionToday).toHaveBeenCalledWith("espagnol");
+  });
+
+  it("« Retrouvailles » dit où en est le défi du jour et s'ouvre à la place de l'accueil", async () => {
+    vi.spyOn(api, "preferences").mockResolvedValue(preferences("true"));
+    vi.spyOn(api, "feuilletonStatus").mockResolvedValue(status());
+    const daily = {
+      id: 7, language: "espagnol", day: "2026-12-10", family: "latin" as const, rtl: false, status: "playing" as const,
+      found: 2, total: 6, attempts: 3,
+      words: [{ index: 0, kind: "lexicon" as const, state: "open" as const, size: 4, unit: "letters" as const,
+                tries: [], hint: "maison", shown: "", attempts_left: 3 }],
+    };
+    vi.spyOn(api, "reunionToday").mockResolvedValue({ reunion: daily, playable: null, min_words: 3 });
+    const start = vi.spyOn(api, "reunionStart").mockResolvedValue(daily);
+    await renderHome();
+    const button = await screen.findByRole("button", { name: /retrouvailles · 2\/6|reunions · 2\/6/i });
+    expect(button).toBeEnabled();
+    await act(async () => fireEvent.click(button));
+    expect(start).toHaveBeenCalledWith("espagnol");
+    expect(await screen.findByText("maison")).toBeInTheDocument();
+    expect(screen.queryByText("Espagnol")).toBeNull();
   });
 
   it("laisse le serveur choisir la séance : ni « Séance courte » ni « Juste relire »", async () => {

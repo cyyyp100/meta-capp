@@ -54,6 +54,7 @@ from config.settings import (
     ASSISTANT_MODES,
     ATTENTION_ENGAGEMENT_CREDIT,
     FOCUS_DEFAULT_MIN,
+    INTENSIVE_STUCK_AFTER,
     PAUSE_DEFAULT_MIN,
     PAUSE_MAX_MIN,
     SESSION_HEARTBEAT_S,
@@ -84,9 +85,12 @@ from server.events import push_threadsafe
 from services import (
     assistant,
     flashcards as flashcards_service,
+    intensive,
     library,
     llm_models,
     pdf_rag,
+    question_flags,
+    reading_modes,
     session,
     session_memory,
     warmup,
@@ -124,8 +128,11 @@ class ReaderMessage(BaseModel):
     type: Literal[
         "viewport", "mode", "focus", "ask", "rephrase", "recap", "hook",
         "start_qa", "qa_answer", "activity", "engage", "pause", "resume", "start_reading",
+        "flag_question", "reading_mode", "intensive_question", "intensive_stuck",
     ]
     page: int | None = None
+    # Rang d'une unité de lecture (Intensif, lot G).
+    rank: int | None = None
     hidden: bool = False
     engaged: bool = False
     action: str | None = None
@@ -137,6 +144,15 @@ class ReaderMessage(BaseModel):
     answer: str | None = None
     selected_snippets: list[str] = []
     warmup: list[dict] = []
+
+    @field_validator("rank", mode="before")
+    @classmethod
+    def _tolerant_rank(cls, value):
+        try:
+            rank = int(value)
+        except (TypeError, ValueError):
+            return None
+        return rank if 1 <= rank <= 100 else None
 
     @field_validator("page", mode="before")
     @classmethod
@@ -241,6 +257,19 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
         "qa_qid": None,
         "qa_question_type": None,  # type de la question Q&R courante (jauges type-aware)
         "qa_text": "",  # énoncé de la question Q&R courante (historique de session)
+        # Correction préparée de la question courante (B7) : explication et carte
+        # écrites avec un QCM. Côté serveur seulement, comme la bonne réponse.
+        "qa_prepared": None,
+        # Dernière question corrigée et ce qu'elle a produit (effet mesuré sur
+        # les jauges, carte créée) : ce que « Question incorrecte » efface.
+        "last_evaluated": None,
+        # Intensif (lot G) : l'unité dont la question attend sa réponse, les
+        # réponses fausses par unité (« Je bloque » après INTENSIVE_STUCK_AFTER),
+        # et les plafonds de séance (G6).
+        "intensive_unit": None,
+        "intensive_attempts": {},
+        "gauge_answers": 0,
+        "auto_cards": 0,
         "session_id": None,
         # Historique [{question, answer}] (6 derniers), RÉHYDRATÉ depuis la base
         # plus bas : ces échanges étaient déjà persistés et jamais relus, si bien
@@ -282,6 +311,13 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
     # recommandation du LLM. Tant qu'elle dure, tout est figé (cf. end_pause).
     pause = PauseTracker()
     state["live_gauges"] = await loop.run_in_executor(None, session.LiveGauges)
+    # Mode de lecture (lot D) : ce que vit la séance — questions, interventions,
+    # cartes automatiques. Relu à chaque `reading_mode` (le réglage a changé),
+    # jamais pris du message lui-même. Le sous-mode mémorisé repart d'ici.
+    state["reading_mode"] = await loop.run_in_executor(None, reading_modes.current)
+    remembered = await loop.run_in_executor(None, reading_modes.submode)
+    if remembered:
+        state["mode"] = remembered
     # Mémoire de conversation d'une session à l'autre. Best-effort : un document
     # sans historique, ou une lecture qui échoue, laisse simplement la liste vide.
     try:
@@ -301,6 +337,26 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
     # fond dès l'ouverture : la première question ne paie pas l'extraction du
     # texte. Fire-and-forget, best-effort (warm_index avale ses erreurs).
     asyncio.ensure_future(loop.run_in_executor(None, pdf_rag.warm_index, doc_id))
+
+    def prepare_intensive() -> None:
+        """Intensif : la page où l'on reprend se prépare dès l'ouverture, en fond
+        — pendant le sas d'entrée —, pour que sa première question n'attende pas
+        le modèle. Les pages suivantes se préparent à la première question de
+        celle d'avant. Best-effort."""
+        if not state["reading_mode"].intensive:
+            return
+
+        def work() -> None:
+            try:
+                current = intensive.state(doc_id)["current"]
+                if current:
+                    intensive.prepare_page(doc_id, current["page"])
+            except Exception:
+                logger.debug("Préparation Intensif à l'ouverture ignorée", exc_info=True)
+
+        asyncio.ensure_future(loop.run_in_executor(None, work))
+
+    prepare_intensive()
 
     def clamp_page(raw) -> int:
         try:
@@ -485,6 +541,10 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
             state["qa_qid"] = None
         state["qa_question_type"] = qtype
         state["qa_text"] = result.get("question", "")
+        state["qa_prepared"] = {
+            "explanation": str(result.get("explanation") or ""),
+            "flashcard": result.get("flashcard"),
+        }
         # Départ du chronomètre de réponse : il alimente le modèle d'attention
         # (`response_time_ms`), qui l'attendait sans jamais le recevoir.
         state["qa_sent_at"] = time.monotonic()
@@ -618,6 +678,7 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
         request_decision=request_decision,
         on_intervention=on_intervention,
         get_due_flashcard=lambda: next(iter(get_due_flashcards(doc_id=doc_id, limit=1) or []), None),
+        get_spontaneous=lambda: state["reading_mode"].spontaneous,
     )
 
     def save_pages_read(count: int) -> None:
@@ -825,6 +886,29 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
             except Exception:
                 tick_failed("décision")
 
+    def _intensive_event(unit: tuple[int, int], status: str) -> dict:
+        """Valide l'unité et dit au client où en est l'Intensif (appelé hors de
+        la boucle : la validation lit le PDF et la base)."""
+        try:
+            progress = intensive.validate(doc_id, unit[0], unit[1], status)
+        except Exception:
+            logger.warning("Validation Intensif impossible", exc_info=True)
+            progress = None
+        if progress is None:
+            # Rien d'écrit (PDF occupé, base refusée…) : ne pas annoncer « validé ».
+            return {"type": "intensive_progress", "page": unit[0], "rank": unit[1], "error": True}
+        return {"type": "intensive_progress", "page": unit[0], "rank": unit[1], "status": status, "state": progress}
+
+    def validate_later(unit: tuple[int, int], status: str) -> None:
+        """Depuis un rappel (boucle ou fil d'Ollama) : la validation lit le PDF
+        et la base, elle part dans l'exécuteur — jamais dans la boucle asyncio,
+        ni dans le fil unique des générations."""
+
+        async def run() -> None:
+            await out.put(await loop.run_in_executor(None, _intensive_event, unit, status))
+
+        loop.call_soon_threadsafe(lambda: asyncio.ensure_future(run()))
+
     async def handle(msg: ReaderMessage) -> None:
         """Traite UN message du client. Une exception n'y ferme plus le canal
         (cf. la boucle plus bas) : le lecteur gardait sa page, mais plus de
@@ -923,6 +1007,57 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
             await flush_warmup()
             return
 
+        if kind == "flag_question":
+            # « Question incorrecte » (B7) : la DERNIÈRE question corrigée de
+            # cette séance, jamais une question nommée par le client. Son effet
+            # sur les jauges s'annule, la question et la carte qu'elle a créée
+            # s'effacent. Une seconde fois : plus rien à effacer.
+            last, state["last_evaluated"] = state.get("last_evaluated"), None
+            if not last:
+                await out.put({"type": "question_flagged", "removed": False, "flashcard_removed": False})
+                return
+
+            result = await loop.run_in_executor(
+                None,
+                lambda: question_flags.undo_answer(
+                    last, document_id=doc_id, gauges=state["live_gauges"], memory=memory,
+                ),
+            )
+            if last.get("intensive") is not None:
+                # Une question fausse ne bloque pas l'Intensif : l'unité passe.
+                if state["intensive_unit"] == last["intensive"]:
+                    state["intensive_unit"] = None
+                event = await loop.run_in_executor(None, _intensive_event, last["intensive"], "valid")
+                await out.put(event)
+            state["consecutive_incorrect"] = int(last.get("streak_before") or 0)
+            if state.get("last_turn") is not None and state["last_turn"].get("kind") == "answer":
+                # L'échange retiré ne revient plus dans les prompts suivants.
+                state["last_turn"] = last.get("turn_before")
+            if state["qa_history"] and state["qa_history"][-1].get("verdict") == (last["verdict"] or ""):
+                state["qa_history"].pop()
+            if last["gating"] and state["gated"]:
+                # Une question fausse ne garde pas le lecteur verrouillé.
+                state["gated"] = False
+                refresh_busy()
+            await out.put({
+                "type": "question_flagged",
+                "removed": True,
+                "flashcard_removed": bool(result.get("flashcard_removed")),
+            })
+            return
+
+        if kind == "reading_mode":
+            # Le mode a changé (bibliothèque ou badge du lecteur) : relu dans le
+            # réglage, et noté au journal de la séance en cours.
+            state["reading_mode"] = await loop.run_in_executor(None, reading_modes.current)
+            if state["session_id"]:
+                await loop.run_in_executor(None, reading_modes.record, int(state["session_id"]), state["reading_mode"])
+            # Le sous-mode de Clikoda : celui que le service retient (préférence
+            # mémorisée, permise dans ce mode) — pas une règle refaite ici.
+            state["mode"] = (await loop.run_in_executor(None, reading_modes.submode)) or state["mode"]
+            prepare_intensive()
+            return
+
         if kind == "mode":
             mode = str(msg.mode or ASSISTANT_DEFAULT_MODE)
             state["mode"] = mode if mode in ASSISTANT_MODES else ASSISTANT_DEFAULT_MODE
@@ -1001,7 +1136,49 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                 on_command_success,
                 report_error,
             )
+        elif kind == "intensive_question" and state["reading_mode"].intensive and msg.page and msg.rank:
+            # Intensif : la question de l'unité lue — préparée avec sa page, sinon
+            # préparée tout de suite, à défaut une question de secours sans modèle.
+            # La page suivante se prépare en fond.
+            sid = msg.session_id
+            unit = (page, int(msg.rank))
+            await out.put(loading("question"))
+
+            def on_unit_question(result, _unit=unit, _sid=sid) -> None:
+                state["intensive_unit"] = _unit
+                emit_question(result, _unit[0], _sid, gated=False)
+
+            def start_unit(ok, err, _unit=unit) -> None:
+                # Les unités se relisent dans le PDF (verrou PDFium, attente
+                # bornée mais longue) : jamais dans la boucle asyncio. Dans un
+                # fil, une erreur n'est plus levée vers `launch` : elle est rendue.
+                def work() -> None:
+                    try:
+                        intensive.unit_question(doc_id, _unit[0], _unit[1], ok)
+                    except Exception:
+                        logger.debug("Question Intensif impossible", exc_info=True)
+                        err(t("assistant.failed"))
+
+                loop.run_in_executor(None, work)
+
+            launch("question", start_unit, on_unit_question, report_error)
+            await loop.run_in_executor(None, intensive.prepare_page, doc_id, unit[0] + 1)
+        elif kind == "intensive_stuck" and state["reading_mode"].intensive:
+            # « Je bloque », après INTENSIVE_STUCK_AFTER réponses fausses : la page
+            # avance, l'unité est marquée « à revoir ».
+            unit = state["intensive_unit"]
+            if unit is None or state["intensive_attempts"].get(unit, 0) < INTENSIVE_STUCK_AFTER:
+                return
+            state["intensive_unit"] = None
+            state["qa_pending"] = False
+            refresh_busy()
+            event = await loop.run_in_executor(None, _intensive_event, unit, "review")
+            await out.put(event)
         elif kind == "start_qa":
+            if not state["reading_mode"].questions:
+                # Mode sans question (Lecture) : « Quiz-moi » n'existe pas.
+                await out.put({"type": "system", "message": t("assistant.no_questions_in_mode")})
+                return
             sid = msg.session_id
             await out.put(loading("question"))
             qa_gauges = state["live_gauges"].snapshot() if state["live_gauges"] else {}
@@ -1045,14 +1222,24 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                 response_time_ms = (
                     int(max(0.0, time.monotonic() - sent_at) * 1000) if sent_at else None
                 )
+                # Notés pour « Question incorrecte », qui les remet tels quels.
+                streak_before = int(state["consecutive_incorrect"])
+                turn_before = state.get("last_turn")
                 state["consecutive_incorrect"] = (
                     int(state["consecutive_incorrect"]) + 1 if verdict == "incorrect" else 0
                 )
-                if state["live_gauges"] is not None:
+                gauge_deltas: dict[str, float] = {}
+                mode = state["reading_mode"]
+                capped = mode.gauge_answers_max is not None and state["gauge_answers"] >= mode.gauge_answers_max
+                if state["live_gauges"] is not None and not capped:
+                    state["gauge_answers"] += 1
+                    before = state["live_gauges"].values()
                     state["live_gauges"].apply(
                         ev,
                         consecutive_incorrect=int(state["consecutive_incorrect"]),
                     )
+                    after = state["live_gauges"].values()
+                    gauge_deltas = {k: after[k] - before.get(k, after[k]) for k in after}
                 # Verdict ET forme : la longueur de ce qui vient d'être écrit
                 # est la matière du signal de fatigue (`answer_fatigue`).
                 memory.on_answer(
@@ -1085,18 +1272,53 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                     logger.debug("Persistance de la réponse ignorée", exc_info=True)
                 # Flashcard auto-portante proposée à la bonne réponse : la
                 # politique (verdict, doublon, renvoi au document) est celle
-                # du service. Seule une carte neuve est annoncée.
-                flashcard_created = False
-                try:
-                    flashcard_created = flashcards_service.create_auto_flashcard(
-                        ev.get("flashcard"),
-                        verdict=verdict,
-                        question_id=_qid,
-                        document_id=doc_id,
-                        session_id=_sid,
-                    )
-                except Exception:  # persistance best-effort
-                    logger.debug("Création de la flashcard automatique ignorée", exc_info=True)
+                # du service. Seule une carte neuve est annoncée. Un mode sans
+                # carte d'office (lot D) n'en crée aucune.
+                card_id = None
+                cards_capped = mode.auto_cards_max is not None and state["auto_cards"] >= mode.auto_cards_max
+                if state["reading_mode"].auto_flashcards and not cards_capped:
+                    try:
+                        card_id = flashcards_service.create_auto_flashcard(
+                            ev.get("flashcard"),
+                            verdict=verdict,
+                            question_id=_qid,
+                            document_id=doc_id,
+                            session_id=_sid,
+                        )
+                    except Exception:  # persistance best-effort
+                        logger.debug("Création de la flashcard automatique ignorée", exc_info=True)
+                flashcard_created = card_id is not None
+                if flashcard_created:
+                    state["auto_cards"] += 1
+                card = ev.get("flashcard") if flashcard_created else None
+                state["qa_prepared"] = None
+                unit = state["intensive_unit"]
+                state["last_evaluated"] = {
+                    "qid": _qid,
+                    "session_id": _sid,
+                    "page": _page,
+                    "verdict": verdict,
+                    "streak_before": streak_before,
+                    "turn_before": turn_before,
+                    "deltas": gauge_deltas,
+                    "card_id": card_id,
+                    "card": (str(card.get("front") or "").strip(), str(card.get("back") or "").strip()) if card else None,
+                    "gating": bool(state["gated"]),
+                    "intensive": unit,
+                }
+                if unit is not None:
+                    # Intensif : une bonne réponse valide l'unité ; une fausse compte
+                    # pour « Je bloque ».
+                    if verdict in ("correct", "partial"):
+                        state["intensive_unit"] = None
+                        validate_later(unit, "valid")
+                    else:
+                        attempts = state["intensive_attempts"].get(unit, 0) + 1
+                        state["intensive_attempts"][unit] = attempts
+                        push_threadsafe(loop, out, {
+                            "type": "intensive_progress", "page": unit[0], "rank": unit[1],
+                            "attempts": attempts, "can_skip": attempts >= INTENSIVE_STUCK_AFTER,
+                        })
                 # Idée principale présente (correct/partial) -> fin du verrouillage.
                 if verdict in ("correct", "partial"):
                     state["gated"] = False
@@ -1118,13 +1340,18 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
 
             launch(
                 "evaluation",
-                lambda ok, err, _page=page, _q=question, _answer=answer, _qid=qid: assistant.evaluate_page_answer(
-                    doc_id, _page, _q, _answer, ok, err,
-                    question_type=state.get("qa_question_type") or "",
-                    # La question persistée porte sa réponse canonique et ses
-                    # propositions : le service s'en sert pour corriger.
-                    question_id=_qid,
-                    history=list(state["qa_history"]),
+                lambda ok, err, _page=page, _q=question, _answer=answer, _qid=qid, _prep=state.get("qa_prepared"): (
+                    assistant.evaluate_page_answer(
+                        doc_id, _page, _q, _answer, ok, err,
+                        question_type=state.get("qa_question_type") or "",
+                        # La question persistée porte sa réponse canonique et ses
+                        # propositions : le service s'en sert pour corriger.
+                        question_id=_qid,
+                        history=list(state["qa_history"]),
+                        # QCM : correction préparée avec la question, sans
+                        # rappeler le modèle (B7).
+                        prepared=_prep,
+                    )
                 ),
                 on_eval,
                 report_error,

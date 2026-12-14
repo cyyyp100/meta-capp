@@ -10,7 +10,7 @@
 // Exception assumée : un fichier INTROUVABLE (déplacé, renommé, supprimé) montre
 // son bouton « Localiser… » à la place de la vignette. Ce n'est pas un geste
 // rare, c'est la seule chose à faire avec ce document tant qu'il n'est pas relié.
-import { FileQuestionMark } from "lucide-react";
+import { FileQuestionMark, FileText } from "lucide-react";
 import { useRef, useState } from "react";
 import { MathText } from "../../components/MathText";
 import { useNavigate } from "react-router-dom";
@@ -28,7 +28,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 
-import { pageImageUrl } from "../../api/client";
+import { thumbnailUrl } from "../../api/client";
 import type { DocumentSummary } from "../../api/types";
 import { useLangStore, useT } from "../../i18n";
 import { subjectName } from "../stats/labels";
@@ -81,6 +81,7 @@ export function DocumentCard({
   // titre de la carte devient un champ, Entrée valide, Échap annule. Pas de
   // boîte de dialogue — on renomme là où on lit le nom.
   const [renaming, setRenaming] = useState(false);
+  const [thumbFailed, setThumbFailed] = useState(false);
   const [draft, setDraft] = useState(doc.title);
   // « Renommer » choisi dans le menu : le champ n'est monté qu'à la FERMETURE
   // complète du menu (`onCloseAutoFocus`), pas au clic. Monté plus tôt, il
@@ -158,12 +159,22 @@ export function DocumentCard({
               {doc.title}
             </span>
           </div>
+        ) : thumbFailed ? (
+          // Vignette impossible (document trop lent pour le moteur PDF, B5, ou
+          // page illisible) : le titre à sa place plutôt qu'une image cassée.
+          <div style={codeThumb}>
+            <FileText size={34} aria-hidden />
+            <span style={{ fontSize: 11, padding: "0 10px", textAlign: "center", wordBreak: "break-all" }}>
+              {doc.title}
+            </span>
+          </div>
         ) : (
           <img
-            src={pageImageUrl(doc.id, 1, 0.5, doc.content_hash)}
+            src={thumbnailUrl(doc.id, doc.content_hash)}
             alt={doc.title}
             loading="lazy"
             draggable={false}
+            onError={() => setThumbFailed(true)}
             style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
           />
         )}

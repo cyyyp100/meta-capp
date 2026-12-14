@@ -21,6 +21,7 @@ import type { Flashcard, FlashcardSuggestion } from "../api/types";
 import { AutoGrowTextarea } from "../components/AutoGrowTextarea";
 import { FlipCard } from "../components/FlipCard";
 import { MathText } from "../components/MathText";
+import { ShareDialog } from "../features/share/ShareDialog";
 import { useDebounced } from "../features/library/useDebounced";
 import { useT } from "../i18n";
 
@@ -342,13 +343,23 @@ function CardRow({ card, onDelete }: { card: Flashcard; onDelete: () => void }) 
           <span title={t("lang.phonetic")} className="italic text-muted-foreground"> [{card.pronunciation}]</span>
         )}
       </div>
-      <div className="mt-2.5 flex flex-wrap gap-1.5">
+      {card.source_quote ? (
+        // Le passage d'où vient la carte (B8), tel qu'il a été sélectionné.
+        <div className="mt-2 border-l-2 border-border pl-2 text-xs text-muted-foreground">
+          {card.source_page ? `${t("flash.source_page", { page: card.source_page })} — ` : ""}
+          <MathText text={card.source_quote.length > 240 ? `${card.source_quote.slice(0, 240)}…` : card.source_quote} />
+        </div>
+      ) : null}
+      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
         {card.document_title && <Pill>{card.document_title}</Pill>}
         {card.tags.map((tg) => (
           <Pill key={tg} accent>
             {tg}
           </Pill>
         ))}
+        <span className="ml-auto">
+          <ShareDialog kind="flashcard" payload={{ card_id: card.id }} />
+        </span>
       </div>
     </div>
   );

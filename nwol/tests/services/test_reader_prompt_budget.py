@@ -155,6 +155,16 @@ def test_page_commands_fit(machine, lang, page_kind):
     _check("chapter_summary", prompts.build_chapter_summary_prompt(
         chapter_title="Chapitre 4", paragraphs_summary=[PAGES[page_kind][:1500]], metacog_profile=PROFILE,
     ), lang, machine)
+    # Questions d'une page en Intensif (lot G) : le plafond d'unités, chacune
+    # au plus de sa part du budget de la page.
+    units = [{"rank": rank, "text": PAGES[page_kind]} for rank in range(1, settings.INTENSIVE_UNITS_PER_PAGE_MAX + 1)]
+    _check("intensive_questions", prompts.build_intensive_questions_prompt(units, "Un titre de document.pdf"), lang, machine)
+    # La préparation en fond : même prompt, même budget (settings.py).
+    _check("intensive_prefetch", prompts.build_intensive_questions_prompt(units, "Un titre de document.pdf"), lang, machine)
+    # Cartes sur une sélection (B8) : le passage au plafond du serveur.
+    _check("flashcard_selection", prompts.build_selection_flashcards_prompt(
+        PAGES[page_kind][: settings.SELECTION_CARD_QUOTE_MAX_CHARS], "Un titre de document assez long.pdf",
+    ), lang, machine)
 
 
 # ── Ce que le prompt compact garde, et ce qu'il ne dit plus ─────────────────

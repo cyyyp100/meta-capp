@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 import db
+from server import security
 from server.config import APP_VERSION
 from services.updates import RELEASES_PAGE
 
@@ -14,6 +15,18 @@ router = APIRouter(tags=["health"])
 def health() -> dict:
     # Sans nonce (sonde de démarrage de la coque) : rien de plus que la version.
     return {"status": "ok", "version": APP_VERSION}
+
+
+@router.get("/health/instance")
+def instance_proof(challenge: str = "") -> dict:
+    """Preuve d'identité (B4) : `HMAC(nonce, défi)`.
+
+    Un second lancement ne présente son nonce qu'à une instance qui a prouvé le
+    connaître : un programme d'un autre compte qui tiendrait le port ne le
+    reçoit pas, et sa page ne s'ouvre pas dans la fenêtre. Sans nonce et sans
+    base, comme `/health` : une instance dont la base est refusée doit pouvoir
+    être rouverte."""
+    return {"proof": security.instance_proof(challenge)}
 
 
 @router.get("/health/database")

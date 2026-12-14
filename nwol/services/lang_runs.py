@@ -21,6 +21,7 @@ import random
 import threading
 from datetime import date, datetime, timedelta
 
+from config import settings
 from config.settings import (
     LANG_ACTIVITY_MIN_MOVES,
     LANG_ACTIVITY_MOVE_SAMPLE_MS,
@@ -74,6 +75,7 @@ from i18n import t
 from metacog.gauges import stall_attention_drop
 from services import lang_activity as activity
 from services import lang_episodes as episodes
+from services import lang_errors
 from services import lang_games as games
 from services import lang_point_lesson as lessons
 from services import lang_progress as progress
@@ -91,6 +93,7 @@ from services.lang_scripts import (
 )
 from services.lang_static import LANG_ISO, explain_languages, localized, writing_keyboard
 from services.lang_static import onboarding as onboarding_data
+from utils.text import fold
 from services.lang_text import find_token_span, word_diff, words
 
 logger = logging.getLogger("services.lang_runs")
@@ -213,6 +216,26 @@ def choose_explain_lang(language: str, ui_lang: str | None = None) -> str:
 
 # ── Onboarding et test de niveau (E1-E2, R25-R26) ─────────────────────────────
 
+def clean_interests(interests: list[str] | None) -> list[str]:
+    """Les centres d'intérêt gardés (B9) : au plus `LANG_INTERESTS_MAX`, chacun
+    coupé à `LANG_INTEREST_MAX_CHARS`, dans l'ordre donné, sans doublon — la
+    casse et les accents ne font pas deux centres d'intérêt."""
+    kept: list[str] = []
+    seen: set[str] = set()
+    for item in interests or []:
+        if not isinstance(item, str):
+            continue
+        value = " ".join(item.split())[: settings.LANG_INTEREST_MAX_CHARS].strip()
+        key = fold(value)
+        if not value or key in seen:
+            continue
+        seen.add(key)
+        kept.append(value)
+        if len(kept) >= settings.LANG_INTERESTS_MAX:
+            break
+    return kept
+
+
 def onboarding(language: str, interests: list[str], has_studied: bool) -> dict:
     """E1 : centres d'intérêt et choix « séance zéro » ou test de niveau. Un
     débutant voit son épisode 1 s'écrire (bible, arc, texte) pendant la séance
@@ -221,7 +244,7 @@ def onboarding(language: str, interests: list[str], has_studied: bool) -> dict:
     C'est aussi là que la langue d'explication est choisie, d'après celle de
     l'interface, avant tout contenu : elle reste ensuite celle du feuilleton."""
     profile = ensure_feuilleton(language)
-    cleaned = [s.strip()[:40] for s in interests or [] if isinstance(s, str) and s.strip()][:8]
+    cleaned = clean_interests(interests)
     store.update_profile_fields(profile["id"], interests=cleaned)
     profile["interests"] = cleaned
     if profile.get("onboarding_done") or store.list_episodes(profile["id"], limit=1):
@@ -730,6 +753,8 @@ def build_plan(profile: dict, language: str, mode: str, info: dict, *, run_seed:
         register_items("jeux", micro_all)
         if micro_all:
             steps.append(_step("jeux", games=[{"kind": "bonne_forme", "ease": 2, "items": micro_all}]))
+        # Ses propres erreurs, en « la bonne forme » (G7).
+        lang_errors.add_error_games(plan, profile, run_seed=run_seed)
         cards = _cards_view(profile, language, cards_cap)
         if cards:
             steps.append(_step("cartes", cards=cards))
@@ -755,6 +780,8 @@ def build_plan(profile: dict, language: str, mode: str, info: dict, *, run_seed:
             controle = _controle_step(profile, language, plan, add_episode, register_items, run_seed, cards)
             steps.append(controle)
             cards = cards[len(controle.get("cards") or []):]
+        # Ses propres erreurs, en « la bonne forme » (G7).
+        lang_errors.add_error_games(plan, profile, run_seed=run_seed)
         if cards:
             steps.append(_step("cartes", cards=cards))
         _goodbye(plan, runs_done)

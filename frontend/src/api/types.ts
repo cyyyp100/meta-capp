@@ -55,6 +55,7 @@ export type DatabaseState =
   | { state: "ok" }
   | { state: "too_new"; found: number; supported: number; download_url: string }
   | { state: "backup_failed" }
+  | { state: "restore_unfinished" }
   | { state: "unavailable" };
 
 export interface DocumentSummary {
@@ -203,6 +204,9 @@ export interface Flashcard {
   pronunciation?: string | null;
   /** Face écrite dans la langue apprise, celle qu'accompagne la prononciation (null sans prononciation). */
   pronunciation_side?: "front" | "back" | null;
+  /** Le passage d'où vient la carte, créée depuis une sélection du lecteur (B8). */
+  source_page?: number | null;
+  source_quote?: string | null;
 }
 
 export interface Chapter {

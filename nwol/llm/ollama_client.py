@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import bisect
 import http.client
 import itertools
 import json
@@ -33,6 +34,7 @@ from config.settings import (
 from config.subjects import detect_language
 from i18n import current_lang, t
 from llm import throughput
+from utils import loopback_owner
 from llm.prompts import (
     build_system_prompt,
     build_assistant_answer_prompt,
@@ -41,6 +43,8 @@ from llm.prompts import (
     build_evaluation_prompt,
     build_flashcard_check_prompt,
     build_flashcard_prompt,
+    build_intensive_questions_prompt,
+    build_selection_flashcards_prompt,
     build_intervention_prompt,
     build_meta_cognition_analysis_prompt,
     build_profile_analysis_prompt,
@@ -50,6 +54,7 @@ from llm.prompts import (
     build_rephrasing_prompt,
     build_session_summary_prompt,
     build_document_digest_prompt,
+    page_image_attached,
 )
 from llm.schema_json import (
     parse_chapter_summary,
@@ -57,6 +62,8 @@ from llm.schema_json import (
     parse_evaluation,
     parse_flashcard,
     parse_flashcard_check,
+    parse_intensive_questions,
+    parse_selection_flashcards,
     parse_follow_up,
     parse_intervention,
     parse_meta_cognition_analysis,
@@ -83,6 +90,12 @@ _TASK_PRIORITY: dict[str, int] = {
     # ce que le lecteur pourrait encore enfiler avant que son WebSocket se ferme.
     "session_summary":          1,
     "question":                 2,
+    # Questions d'une page en Intensif : attendues quand l'élève est sur la
+    # page (sinon préparées en fond, cf. services/intensive.prepare_page).
+    "intensive_questions":      2,
+    # La même, préparée en fond pour la page suivante : enfilée sous
+    # `background_tasks()` (décalage de fond), suspendue en mode économe.
+    "intensive_prefetch":       2,
     "assistant_answer":         3,
     "evaluation":               4,
     "rephrasing":               5,
@@ -579,12 +592,55 @@ _worker_thread = threading.Thread(target=_queue_worker, daemon=True, name="llm-q
 _worker_thread.start()
 
 
+class ForeignListener(ConnectionError):
+    """Le port d'Ollama est tenu par un AUTRE compte de la machine (B4, Linux).
+
+    127.0.0.1 est partagé par tous les comptes : un programme d'un autre compte
+    qui tient 11434 recevrait les pages, les images et les réponses de l'élève,
+    et répondrait à la place du modèle. Rien n'est envoyé : la connexion est
+    fermée juste après son ouverture, avant la moindre requête."""
+
+
+_warned_foreign = False
+
+
+class _OwnedHTTPConnection(http.client.HTTPConnection):
+    """Connexion à Ollama qui vérifie, sitôt ouverte, à quel compte appartient
+    la socket qui l'a acceptée (`utils/loopback_owner`). Ailleurs que sous
+    Linux, ou si le noyau ne permet pas de le savoir, elle s'efface."""
+
+    def connect(self) -> None:
+        super().connect()
+        try:
+            client_end = self.sock.getsockname()[:2]
+            server_end = self.sock.getpeername()[:2]
+        except OSError:
+            return
+        if loopback_owner.server_is_trusted(client_end, server_end) is False:
+            self.sock.close()
+            self.sock = None
+            global _warned_foreign
+            if not _warned_foreign:
+                _warned_foreign = True
+                logger.warning(
+                    "Le port %s d'Ollama appartient à un autre compte de cet ordinateur : rien ne lui est envoyé.",
+                    server_end[1],
+                )
+            raise ForeignListener(t("llm.error.foreign_account"))
+
+
+class _OwnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_OwnedHTTPConnection, req)
+
+
 # Ollama est LOCAL : jamais par un proxy. `urlopen` applique celui du système
 # (réglages réseau macOS/Windows, variables `http_proxy`) même à 127.0.0.1, que
 # les exceptions par défaut n'excluent pas : derrière le proxy d'un réseau
 # d'école, Clikoda passait pour éteinte. (`_call_ollama_http` passe par
-# `http.client`, qui ignore les proxys.)
-_LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# `http.client`, qui ignore les proxys.) Toute connexion vérifie son
+# destinataire (`_OwnedHTTPConnection`), celles de `_call_ollama_http` aussi.
+_LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}), _OwnedHTTPHandler())
 
 
 def is_ollama_available() -> bool:
@@ -763,22 +819,23 @@ def generate_question_async(
     on_error,
     model: str = "",
 ) -> None:
-    prompt = build_question_prompt(
-        paragraph=context.get("paragraph") or context.get("text") or "",
-        chapter_title=context.get("chapter_title", ""),
-        doc_title=context.get("doc_title", ""),
-        metacog_profile=context.get("metacog_profile") or {},
-        history=context.get("history") or [],
-        session_gauges=context.get("session_gauges") or {},
-        recent_question_types=context.get("recent_question_types") or [],
-        preferred_question_type=context.get("preferred_question_type"),
-        source_block_id=context.get("source_block_id"),
-        has_existing_question=bool(context.get("has_existing_question", False)),
-        standalone=bool(context.get("standalone", False)),
-        past_struggles=context.get("past_struggles") or [],
-        user_highlights=context.get("user_highlights") or [],
-        selected_snippets=context.get("selected_snippets") or [],
-    )
+    with page_image_attached(bool(context.get("image_paths"))):
+        prompt = build_question_prompt(
+            paragraph=context.get("paragraph") or context.get("text") or "",
+            chapter_title=context.get("chapter_title", ""),
+            doc_title=context.get("doc_title", ""),
+            metacog_profile=context.get("metacog_profile") or {},
+            history=context.get("history") or [],
+            session_gauges=context.get("session_gauges") or {},
+            recent_question_types=context.get("recent_question_types") or [],
+            preferred_question_type=context.get("preferred_question_type"),
+            source_block_id=context.get("source_block_id"),
+            has_existing_question=bool(context.get("has_existing_question", False)),
+            standalone=bool(context.get("standalone", False)),
+            past_struggles=context.get("past_struggles") or [],
+            user_highlights=context.get("user_highlights") or [],
+            selected_snippets=context.get("selected_snippets") or [],
+        )
     return _run_json_async(
         "question",
         prompt,
@@ -796,15 +853,16 @@ def evaluate_answer_async(
     on_error,
     model: str = "",
 ) -> None:
-    prompt = build_evaluation_prompt(
-        question=context.get("question") or {},
-        user_answer=context.get("user_answer") or context.get("answer_text") or "",
-        paragraph=context.get("paragraph") or "",
-        metacog_profile=context.get("metacog_profile") or {},
-        history=context.get("history") or [],
-        past_struggles=context.get("past_struggles") or [],
-        objective_verdict=context.get("objective_verdict") or "",
-    )
+    with page_image_attached(bool(context.get("image_paths"))):
+        prompt = build_evaluation_prompt(
+            question=context.get("question") or {},
+            user_answer=context.get("user_answer") or context.get("answer_text") or "",
+            paragraph=context.get("paragraph") or "",
+            metacog_profile=context.get("metacog_profile") or {},
+            history=context.get("history") or [],
+            past_struggles=context.get("past_struggles") or [],
+            objective_verdict=context.get("objective_verdict") or "",
+        )
     return _run_json_async(
         "evaluation",
         prompt,
@@ -823,22 +881,23 @@ def answer_user_question_async(
     model: str = "",
 ) -> None:
     """Question libre posée à la bulle assistant (contexte = snapshot de page)."""
-    prompt = build_assistant_answer_prompt(
-        page_text=context.get("page_text") or context.get("paragraph") or "",
-        user_question=context.get("user_question") or "",
-        doc_title=context.get("doc_title", ""),
-        chapter_title=context.get("chapter_title", ""),
-        page_number=context.get("page_number"),
-        metacog_profile=context.get("metacog_profile") or {},
-        session_gauges=context.get("session_gauges") or {},
-        recent_exchanges=context.get("recent_exchanges") or [],
-        related_flashcards=context.get("related_flashcards") or [],
-        selected_snippets=context.get("selected_snippets") or [],
-        user_highlights=context.get("user_highlights") or [],
-        retrieved_passages=context.get("retrieved_passages") or [],
-        whole_document_search=bool(context.get("whole_document_search")),
-        previous_turn=context.get("previous_turn"),
-    )
+    with page_image_attached(bool(context.get("image_paths"))):
+        prompt = build_assistant_answer_prompt(
+            page_text=context.get("page_text") or context.get("paragraph") or "",
+            user_question=context.get("user_question") or "",
+            doc_title=context.get("doc_title", ""),
+            chapter_title=context.get("chapter_title", ""),
+            page_number=context.get("page_number"),
+            metacog_profile=context.get("metacog_profile") or {},
+            session_gauges=context.get("session_gauges") or {},
+            recent_exchanges=context.get("recent_exchanges") or [],
+            related_flashcards=context.get("related_flashcards") or [],
+            selected_snippets=context.get("selected_snippets") or [],
+            user_highlights=context.get("user_highlights") or [],
+            retrieved_passages=context.get("retrieved_passages") or [],
+            whole_document_search=bool(context.get("whole_document_search")),
+            previous_turn=context.get("previous_turn"),
+        )
     return _run_json_async(
         "assistant_answer",
         prompt,
@@ -874,10 +933,11 @@ def generate_rephrasing_async(
     on_error,
     model: str = "",
 ) -> None:
-    prompt = build_rephrasing_prompt(
-        paragraph=context.get("paragraph") or "",
-        attempt_count=int(context.get("attempt_count") or 0),
-    )
+    with page_image_attached(bool(context.get("image_paths"))):
+        prompt = build_rephrasing_prompt(
+            paragraph=context.get("paragraph") or "",
+            attempt_count=int(context.get("attempt_count") or 0),
+        )
     return _run_json_async(
         "rephrasing",
         prompt,
@@ -979,6 +1039,29 @@ def make_standalone_flashcard_async(
         paragraph=context.get("paragraph") or "",
     )
     return _run_json_async("flashcard_standalone", prompt, parse_flashcard, on_success, on_error, model)
+
+
+def generate_intensive_questions_async(
+    context: dict, on_success, on_error, model: str = "", *, label: str = "intensive_questions"
+) -> None:
+    """Les questions d'une page en Intensif, une par unité, en un seul appel (lot G).
+    `label` : `intensive_prefetch` quand la page se prépare en fond."""
+    prompt = build_intensive_questions_prompt(
+        units=context.get("units") or [],
+        doc_title=context.get("doc_title") or "",
+    )
+    return _run_json_async(label, prompt, parse_intensive_questions, on_success, on_error, model)
+
+
+def make_selection_flashcards_async(context: dict, on_success, on_error, model: str = "") -> None:
+    """Une à trois flashcards sur un passage sélectionné dans le lecteur (B8)."""
+    prompt = build_selection_flashcards_prompt(
+        quote=context.get("quote") or "",
+        doc_title=context.get("doc_title") or "",
+    )
+    return _run_json_async(
+        "flashcard_selection", prompt, parse_selection_flashcards, on_success, on_error, model
+    )
 
 
 def check_flashcard_async(context: dict, on_success, on_error, model: str = "") -> None:
@@ -1092,6 +1175,7 @@ def _find_safe_cut_outside_math(text: str, max_chars: int) -> int:
 
     limit = min(len(text), max(1, int(max_chars)))
     ranges = _math_ranges(text)
+    starts = [start for start, _end in ranges]
     for start, end in ranges:
         if start < limit < end:
             limit = min(len(text), end)
@@ -1100,14 +1184,14 @@ def _find_safe_cut_outside_math(text: str, max_chars: int) -> int:
     for index in range(limit - 1, 0, -1):
         if text[index] not in ".!?;:":
             continue
-        if _index_in_ranges(index, ranges):
+        if _index_in_ranges(index, ranges, starts):
             continue
         next_char = text[index + 1] if index + 1 < len(text) else ""
         if not next_char or next_char.isspace():
             return index
 
     for index in range(limit - 1, 0, -1):
-        if text[index].isspace() and not _index_in_ranges(index, ranges):
+        if text[index].isspace() and not _index_in_ranges(index, ranges, starts):
             return index
 
     for start, end in ranges:
@@ -1172,8 +1256,14 @@ def _math_ranges(text: str) -> list[tuple[int, int]]:
     return ranges
 
 
-def _index_in_ranges(index: int, ranges: list[tuple[int, int]]) -> bool:
-    return any(start <= index < end for start, end in ranges)
+def _index_in_ranges(index: int, ranges: list[tuple[int, int]], starts: list[int] | None = None) -> bool:
+    """`index` est-il dans une des formules ? Les plages sont disjointes et
+    triées : une recherche dichotomique sur leurs débuts (`starts`, calculés une
+    fois par texte), pas un parcours de toutes les plages à chaque position (B5)."""
+    if starts is None:
+        starts = [start for start, _end in ranges]
+    position = bisect.bisect_right(starts, index) - 1
+    return position >= 0 and index < ranges[position][1]
 
 
 def _is_escaped(text: str, index: int) -> bool:
@@ -2482,7 +2572,7 @@ def _call_ollama_http(prompt: str, model: str, images: list[str] | None = None, 
     capped = deadline is not None and deadline - time.monotonic() < timeout_s
     if capped:
         timeout_s = max(1.0, deadline - time.monotonic())
-    conn = http.client.HTTPConnection(url.hostname or "127.0.0.1", url.port or 80, timeout=timeout_s)
+    conn = _OwnedHTTPConnection(url.hostname or "127.0.0.1", url.port or 80, timeout=timeout_s)
     with _INFLIGHT_LOCK:
         _inflight["conn"] = conn
         _inflight["cancelled"] = False

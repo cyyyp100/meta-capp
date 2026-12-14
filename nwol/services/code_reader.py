@@ -100,6 +100,14 @@ def is_code_file(path: str) -> bool:
     return _ext(path) in _EXT_LANG or _basename_lower(path) in _NAME_LANG
 
 
+def is_openable(path: str) -> bool:
+    """Ce que Meta-Capp sait ouvrir, d'après le nom : un PDF ou un fichier de
+    code. LA règle de l'import (S2, Fichier ▸ Ouvrir), de l'envoi et de la
+    restauration : une extension ajoutée ici vaut partout (le contenu est
+    validé plus loin)."""
+    return path.lower().endswith(".pdf") or is_code_file(path)
+
+
 def detect_language(path: str) -> str:
     """Étiquette de langage (indicative) — 'text' par défaut."""
     ext = _ext(path)

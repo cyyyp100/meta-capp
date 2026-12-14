@@ -1,7 +1,7 @@
 -- Schéma de référence de Meta-Capp — GÉNÉRÉ, ne pas éditer à la main.
 --
 -- Forme réelle d'une base neuve après application des migrations
--- (config.settings.DB_SCHEMA_VERSION = 47).
+-- (config.settings.DB_SCHEMA_VERSION = 52).
 -- Régénérer avec :  python scripts/dump_schema.py
 --
 -- Tables créées par une migration mais sans code lecteur ni écrivain
@@ -147,11 +147,26 @@ CREATE TABLE flashcards (
     due_at         DATETIME,
     interval_days  REAL DEFAULT 1.0,
     created_at     DATETIME DEFAULT (datetime('now'))
-, language TEXT, dedup_key TEXT, pronunciation TEXT, subject TEXT);
+, language TEXT, dedup_key TEXT, pronunciation TEXT, subject TEXT, source_page INTEGER, source_quote TEXT);
 CREATE UNIQUE INDEX idx_flashcards_dedup ON flashcards(user_id, dedup_key);
 CREATE INDEX idx_flashcards_due ON flashcards(user_id, due_at);
 CREATE INDEX idx_flashcards_lang ON flashcards(user_id, language);
 CREATE INDEX idx_flashcards_user ON flashcards(user_id);
+CREATE TABLE intensive_documents (
+                   document_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+                   start_page  INTEGER NOT NULL DEFAULT 1,
+                   updated_at  DATETIME NOT NULL DEFAULT (datetime('now'))
+               );
+CREATE TABLE intensive_progress (
+                   document_id  INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                   page         INTEGER NOT NULL,
+                   rank         INTEGER NOT NULL,
+                   status       TEXT NOT NULL CHECK (status IN ('valid', 'review')),
+                   content_hash TEXT,
+                   page_hash    TEXT NOT NULL,
+                   updated_at   DATETIME NOT NULL DEFAULT (datetime('now')),
+                   PRIMARY KEY (document_id, page, rank)
+               );
 CREATE TABLE lang_curriculum (
             id             INTEGER PRIMARY KEY AUTOINCREMENT,
             language       TEXT NOT NULL,
@@ -203,6 +218,26 @@ CREATE TABLE lang_episodes (
                    UNIQUE(profile_id, episode_n)
                );
 CREATE INDEX idx_lang_episodes_status ON lang_episodes(profile_id, status);
+CREATE TABLE lang_error_items (
+                   id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id   INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
+                   language     TEXT NOT NULL,
+                   original     TEXT NOT NULL,
+                   correction   TEXT NOT NULL,
+                   explanation  TEXT NOT NULL DEFAULT '',
+                   sentence     TEXT NOT NULL DEFAULT '',
+                   error_type   TEXT NOT NULL DEFAULT '',
+                   source       TEXT NOT NULL DEFAULT 'writing',
+                   source_id    INTEGER,
+                   occurrences  INTEGER NOT NULL DEFAULT 1,
+                   quiz_served  INTEGER NOT NULL DEFAULT 0,
+                   quiz_right   INTEGER NOT NULL DEFAULT 0,
+                   quiz_wrong   INTEGER NOT NULL DEFAULT 0,
+                   created_at   DATETIME NOT NULL DEFAULT (datetime('now')),
+                   last_seen_at DATETIME NOT NULL DEFAULT (datetime('now')),
+                   UNIQUE (profile_id, original, correction)
+               );
+CREATE INDEX idx_lang_error_items_profile ON lang_error_items(profile_id, last_seen_at);
 CREATE TABLE lang_errors (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
             profile_id  INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
@@ -361,6 +396,19 @@ CREATE TABLE lang_program_progress (
                    consolidated_at      DATETIME,
                    PRIMARY KEY (profile_id, point_id)
                );
+CREATE TABLE lang_quiz_items (
+                   id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id    INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
+                   language      TEXT NOT NULL,
+                   source_ref    TEXT NOT NULL,
+                   kind          TEXT NOT NULL,
+                   question_type TEXT NOT NULL,
+                   question      TEXT NOT NULL,
+                   choices_json  TEXT,
+                   answer        TEXT NOT NULL,
+                   created_at    DATETIME NOT NULL DEFAULT (datetime('now')),
+                   UNIQUE (profile_id, source_ref)
+               );
 CREATE TABLE lang_reports (
                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
                    profile_id INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
@@ -371,6 +419,18 @@ CREATE TABLE lang_reports (
                    comment    TEXT NOT NULL DEFAULT '',
                    status     TEXT NOT NULL DEFAULT 'ouvert',
                    created_at DATETIME DEFAULT (datetime('now'))
+               );
+CREATE TABLE lang_reunions (
+                   id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                   profile_id    INTEGER NOT NULL REFERENCES lang_profiles(id) ON DELETE CASCADE,
+                   language      TEXT NOT NULL,
+                   day           TEXT NOT NULL,
+                   words_json    TEXT NOT NULL,
+                   progress_json TEXT NOT NULL DEFAULT '[]',
+                   status        TEXT NOT NULL DEFAULT 'playing' CHECK (status IN ('playing', 'done')),
+                   created_at    DATETIME NOT NULL DEFAULT (datetime('now')),
+                   finished_at   DATETIME,
+                   UNIQUE (profile_id, language, day)
                );
 CREATE TABLE lang_reveal_events (
                    id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -737,6 +797,13 @@ CREATE TABLE reader_notes (
 CREATE UNIQUE INDEX idx_reader_notes_signet
                ON reader_notes(user_id, document_id, page) WHERE kind = 'signet';
 CREATE INDEX idx_reader_notes_user_doc ON reader_notes(user_id, document_id, page);
+CREATE TABLE reading_mode_changes (
+                   id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                   session_id  INTEGER NOT NULL REFERENCES reading_sessions(id) ON DELETE CASCADE,
+                   mode        TEXT NOT NULL,
+                   changed_at  DATETIME NOT NULL DEFAULT (datetime('now'))
+               );
+CREATE INDEX idx_reading_mode_changes_session ON reading_mode_changes(session_id, id);
 CREATE TABLE reading_sessions (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     document_id  INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -746,7 +813,14 @@ CREATE TABLE reading_sessions (
     pages_read   INTEGER DEFAULT 0,
     duration_s   INTEGER,
     chapters_completed TEXT
-, analysis TEXT, finalized_at DATETIME);
+, analysis TEXT, finalized_at DATETIME, mode TEXT NOT NULL DEFAULT 'etude');
+CREATE TABLE reading_units (
+                   content_hash TEXT NOT NULL,
+                   page         INTEGER NOT NULL,
+                   version      INTEGER NOT NULL,
+                   units_json   TEXT NOT NULL,
+                   PRIMARY KEY (content_hash, page)
+               );
 CREATE TABLE rephrasing (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     question_id       INTEGER REFERENCES questions(id) ON DELETE SET NULL,

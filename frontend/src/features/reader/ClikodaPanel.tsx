@@ -37,6 +37,19 @@ import { DEMO_BEATS, DEMO_QUESTION, DEMO_QUOTES, DEMO_THINKING_MS, type DemoBeat
 import { onEngagement } from "./engagement";
 import { renderMathToHtml } from "./renderMath";
 import { MathText } from "../../components/MathText";
+import { FULL_MODE, useCurrentReadingMode } from "../readingModes/useReadingModes";
+import { ShareDialog } from "../share/ShareDialog";
+
+/** Ce que le serveur dit de l'Intensif après une réponse (lot G). */
+export interface IntensiveProgressEvent {
+  page: number;
+  rank: number;
+  status?: "valid" | "review";
+  // La validation n'a pas pu être enregistrée : l'unité reste à valider.
+  error?: boolean;
+  attempts?: number;
+  can_skip?: boolean;
+}
 
 interface QaFeedback {
   verdict: string;
@@ -67,6 +80,8 @@ interface QaRecord {
   answer: string;
   /** Verdict et correction ; null tant que Clikoda n'a pas corrigé. */
   feedback: QaFeedback | null;
+  /** Signalée « Question incorrecte » : retirée, elle ne compte plus (B7). */
+  flagged?: boolean;
 }
 
 interface Message {
@@ -165,6 +180,8 @@ export function ClikodaPanel({
   onPauseRequest,
   onDemoReady,
   onDockChange,
+  onIntensiveReady,
+  onIntensiveProgress,
 }: {
   docId: number;
   currentPage: number;
@@ -227,6 +244,11 @@ export function ClikodaPanel({
    * flottant). Le lecteur centre ses bandeaux dans ce qui reste.
    */
   onDockChange?: (width: number) => void;
+  /** Intensif (lot G) : rend au lecteur de quoi demander la question d'une
+   *  unité et dire « Je bloque », tant que le socket est ouvert. */
+  onIntensiveReady?: (controls: { ask: (page: number, rank: number) => void; stuck: () => void } | null) => void;
+  /** Intensif : l'avancement renvoyé par le serveur (unité validée, essais). */
+  onIntensiveProgress?: (event: IntensiveProgressEvent) => void;
 }) {
   const t = useT();
   // Clikoda démarre fermé : l'utilisateur (ou une intervention) l'ouvre au besoin.
@@ -242,7 +264,16 @@ export function ClikodaPanel({
   // renverra ensuite n'a rien à ajouter au fil.
   const cancelledRef = useRef(false);
   const [connected, setConnected] = useState(false);
-  const [mode, setMode] = useState<(typeof MODES)[number]>("normal");
+  // Mode de lecture (lot D) : ses drapeaux décident de « Quiz-moi » et du
+  // sélecteur de sous-mode. La visite guidée garde tout.
+  const readingMode = useCurrentReadingMode();
+  const modeFlags = demo ? FULL_MODE : readingMode.flags;
+  // Sous-mode : celui que l'élève vient de choisir, sinon celui qu'il avait
+  // gardé (préférence `assistant_submode`) — il repartait sur « normal ».
+  const [chosenMode, setMode] = useState<(typeof MODES)[number] | null>(null);
+  const remembered = MODES.find((m) => m === readingMode.submode);
+  const mode = chosenMode ?? remembered ?? "normal";
+  const submodes = MODES.filter((m) => modeFlags.submodes.includes(m));
   // L'encadré de question en jeu (à répondre, puis à clore) ; les encadrés
   // eux-mêmes vivent dans `messages`, à leur place dans le fil.
   const [liveQaId, setLiveQaId] = useState<number | null>(null);
@@ -304,6 +335,9 @@ export function ClikodaPanel({
   // Miroirs de l'état Q&R pour les gestionnaires du socket (fermetures figées).
   const liveQaIdRef = useRef<number | null>(null);
   liveQaIdRef.current = liveQaId;
+  // La dernière question corrigée : la seule que « Question incorrecte » peut
+  // retirer (le serveur ne connaît qu'elle, B7). Encadré en jeu ou déjà clos.
+  const [flaggableQaId, setFlaggableQaId] = useState<number | null>(null);
   const messagesRef = useRef<Message[]>([]);
   messagesRef.current = messages;
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -383,6 +417,16 @@ export function ClikodaPanel({
     onZoneRef.current?.(null, pageRef.current);
   }
 
+  /** « Question incorrecte » (B7) : la dernière question corrigée est retirée
+   *  côté serveur — question, réponses, flashcard automatique, effet sur les
+   *  jauges. L'encadré reste dans le fil, marqué retiré. */
+  function flagQa() {
+    const id = flaggableQaId;
+    if (id === null || !sendRaw({ type: "flag_question" })) return;
+    patchQa(id, { flagged: true });
+    setFlaggableQaId(null);
+  }
+
   useEffect(() => {
     setMessages([{ role: "assistant", text: t("clikoda.welcome") }]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -435,6 +479,7 @@ export function ClikodaPanel({
       if (evt.type === "error" && evt.cancelled) {
         // Une demande annulée n'est pas une panne : pas de « ⚠️ ».
         setBusy(false);
+        settleIntensive();
         if (!cancelledRef.current) setMessages((m) => [...m, { role: "system", text: evt.message || t("clikoda.cancelled") }]);
         cancelledRef.current = false;
         restoreGate();
@@ -449,6 +494,7 @@ export function ClikodaPanel({
         restoreGate();
       } else if (evt.type === "error") {
         setBusy(false);
+        settleIntensive();
         setMessages((m) => [...m, { role: "assistant", text: `⚠️ ${evt.message || "Erreur"}` }]);
         restoreGate();
       } else if (evt.type === "intervention") {
@@ -473,6 +519,7 @@ export function ClikodaPanel({
         setMessages((m) => [...m, { role: "system", text: evt.message }]);
       } else if (evt.type === "qa_question" || evt.type === "gated_question") {
         setBusy(false);
+        settleIntensive();
         const page = Number(evt.page) > 0 ? Number(evt.page) : pageRef.current;
         // La question précédente, si elle était encore en jeu, reste dans le
         // fil telle quelle ; la nouvelle s'écrit à la suite.
@@ -509,6 +556,7 @@ export function ClikodaPanel({
             },
           });
         }
+        setFlaggableQaId(liveQaIdRef.current);
         // La réponse est donnée : on rend le passage masqué.
         applyMask(null);
         if (Array.isArray(evt.highlights) && evt.highlights.length) {
@@ -528,6 +576,19 @@ export function ClikodaPanel({
         // lecture seule, et la zone cadrée est rendue au lecteur. Une réponse
         // partielle ou fausse garde ses boutons : il y a encore une suite à choisir.
         if (reflective || evt.verdict === "correct") closeQa();
+      } else if (evt.type === "intensive_progress") {
+        // Intensif : l'unité est validée (ou « à revoir »), ou un essai de plus.
+        if (evt.status) intensiveUnitRef.current = null;
+        onIntensiveProgressRef.current?.(evt as IntensiveProgressEvent);
+      } else if (evt.type === "question_flagged") {
+        if (!evt.removed) return;
+        const text = evt.flashcard_removed
+          ? `${t("clikoda.question_flagged")} ${t("clikoda.question_flagged_card")}`
+          : t("clikoda.question_flagged");
+        setMessages((m) => [...m, { role: "system", text }]);
+        // Une question fausse ne garde ni le verrou ni l'encadré en jeu.
+        if (gatedRef.current) setGatedState(false);
+        if (liveQaIdRef.current !== null) closeQa();
       }
     };
     // Présence : fenêtre masquée ou application passée au second plan. C'est le
@@ -576,6 +637,18 @@ export function ClikodaPanel({
       ws.close();
     };
   }, [docId, demo, ended]);
+
+  // Le mode a changé (badge du lecteur, bibliothèque) : le serveur relit le
+  // réglage et le note au journal de la séance.
+  const lastModeKey = useRef(readingMode.key);
+  useEffect(() => {
+    if (!readingMode.key) return;
+    if (lastModeKey.current && lastModeKey.current !== readingMode.key) {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "reading_mode" }));
+    }
+    lastModeKey.current = readingMode.key;
+  }, [readingMode.key]);
 
   // La page à l'écran, dès que le socket est ouvert (`connected`) : ouvert sur
   // le marque-page, le lecteur n'est pas en page 1 quand le socket s'ouvre, et
@@ -665,6 +738,31 @@ export function ClikodaPanel({
     },
     [t],
   );
+
+  // Intensif (lot G) : l'unité dont la question est en jeu — « Réessayer » la
+  // redemande — et le relais de l'avancement vers le lecteur.
+  const intensiveUnitRef = useRef<{ page: number; rank: number } | null>(null);
+  const onIntensiveProgressRef = useRef(onIntensiveProgress);
+  useEffect(() => {
+    onIntensiveProgressRef.current = onIntensiveProgress;
+  }, [onIntensiveProgress]);
+  /** La question de l'unité est arrivée, ou n'arrivera pas : le lecteur rend son bouton. */
+  function settleIntensive() {
+    const unit = intensiveUnitRef.current;
+    if (unit) onIntensiveProgressRef.current?.({ page: unit.page, rank: unit.rank });
+  }
+  function askIntensive(page: number, rank: number) {
+    intensiveUnitRef.current = { page, rank };
+    setOpen(true);
+    setBusy(true);
+    sendRaw({ type: "intensive_question", page, rank, session_id: sessionId ?? null });
+  }
+  useEffect(() => {
+    if (demo) return;
+    onIntensiveReady?.({ ask: askIntensive, stuck: () => sendRaw({ type: "intensive_stuck" }) });
+    return () => onIntensiveReady?.(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [demo, sessionId]);
 
   // La visite ne peut piloter le panneau que tant qu'il est monté.
   useEffect(() => {
@@ -795,6 +893,8 @@ export function ClikodaPanel({
   function changeMode(m: (typeof MODES)[number]) {
     setMode(m);
     sendRaw({ type: "mode", mode: m });
+    // Mémorisé pour les séances suivantes (lot D).
+    if (!demo) api.setPreferences({ assistant_submode: m }).catch(() => {});
   }
 
   function startQa() {
@@ -804,6 +904,12 @@ export function ClikodaPanel({
     // le geste, on ne fait pas tourner l'évaluateur.
     if (demo) {
       playDemo("question");
+      return;
+    }
+    // Intensif : « Réessayer » redemande la question de l'unité en cours.
+    const unit = intensiveUnitRef.current;
+    if (unit) {
+      askIntensive(unit.page, unit.rank);
       return;
     }
     // « Nouvelle question » / « Réessayer » : la carte reste en jeu (boutons
@@ -857,6 +963,14 @@ export function ClikodaPanel({
     // Le temps que Clikoda corrige, le lecteur est rendu. Le verrou, lui, reste
     // armé — si la réponse est fausse, le lecteur revient se caler sur la zone.
     releaseWhileThinking();
+  }
+
+  /** La question de l'élève qui a amené la réponse n° `index`, s'il y en a une. */
+  function previousQuestion(index: number): string {
+    for (let i = index - 1; i >= 0; i--) {
+      if (messages[i].role === "user") return messages[i].text;
+    }
+    return "";
   }
 
   async function makeFlashcard(index: number) {
@@ -967,6 +1081,7 @@ export function ClikodaPanel({
                 recopierait sinon l'explication dans le bouton fermé, qui
                 mangeait la moitié de l'en-tête. Ses enfants explicites
                 réduisent le bouton au seul nom du mode. */}
+            {submodes.length > 0 && (
             <Select value={mode} onValueChange={(v) => changeMode(v as (typeof MODES)[number])}>
               <SelectTrigger
                 size="sm"
@@ -977,7 +1092,7 @@ export function ClikodaPanel({
                 <SelectValue>{t(`clikoda.mode_${mode}`)}</SelectValue>
               </SelectTrigger>
               <SelectContent>
-                {MODES.map((m) => (
+                {submodes.map((m) => (
                   <SelectItem key={m} value={m} className="text-xs">
                     <span className="flex flex-col">
                       <span className="font-semibold">{t(`clikoda.mode_${m}`)}</span>
@@ -989,6 +1104,7 @@ export function ClikodaPanel({
                 ))}
               </SelectContent>
             </Select>
+            )}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -1059,6 +1175,8 @@ export function ClikodaPanel({
                   onSubmit={submitQa}
                   onNext={startQa}
                   onClose={closeQa}
+                  canFlag={m.qa.id === flaggableQaId && !m.qa.flagged}
+                  onFlag={flagQa}
                 />
               </div>
             ) : (
@@ -1108,6 +1226,12 @@ export function ClikodaPanel({
                         : t("clikoda.flashcard")}
                   </button>
                 )}
+                {m.role === "assistant" && i > 0 && !demo && (
+                  // Partager l'échange (D6) : la question qui l'a amené, et la réponse.
+                  <span className="ml-3">
+                    <ShareDialog kind="exchange" payload={{ question: previousQuestion(i), answer: m.text }} />
+                  </span>
+                )}
               </div>
             ),
           )}
@@ -1147,15 +1271,17 @@ export function ClikodaPanel({
           <Button variant="chip" size="sm" disabled={busy} onClick={() => action("hook", t("clikoda.curiosity_cmd"))}>
             {t("clikoda.curiosity")}
           </Button>
-          <Button
-            variant="chip"
-            size="sm"
-            disabled={busy}
-            onClick={startQa}
-            className="border-brand text-accent-foreground"
-          >
-            {t("clikoda.quizme")}
-          </Button>
+          {modeFlags.questions && (
+            <Button
+              variant="chip"
+              size="sm"
+              disabled={busy}
+              onClick={startQa}
+              className="border-brand text-accent-foreground"
+            >
+              {t("clikoda.quizme")}
+            </Button>
+          )}
         </div>
 
         {contextChips && contextChips.length > 0 && (
@@ -1377,6 +1503,8 @@ function QaCard({
   onSubmit,
   onNext,
   onClose,
+  canFlag = false,
+  onFlag,
 }: {
   record: QaRecord;
   /** En jeu : champ de réponse, puis boutons de suite. Sinon lecture seule. */
@@ -1388,6 +1516,9 @@ function QaCard({
   onSubmit: (answer: string) => void;
   onNext: () => void;
   onClose: () => void;
+  /** La dernière question corrigée : « Question incorrecte » peut la retirer. */
+  canFlag?: boolean;
+  onFlag?: () => void;
 }) {
   const t = useT();
   const { feedback } = record;
@@ -1472,6 +1603,22 @@ function QaCard({
                 </button>
               )}
             </div>
+          )}
+          {record.flagged ? (
+            <span style={{ fontSize: 11, color: "var(--muted)" }}>{t("clikoda.question_removed_label")}</span>
+          ) : (
+            canFlag &&
+            onFlag && (
+              <button
+                type="button"
+                onClick={onFlag}
+                title={t("clikoda.flag_question_title")}
+                data-testid="qa-flag"
+                style={{ alignSelf: "flex-start", background: "none", border: 0, padding: 0, fontSize: 11, color: "var(--muted)", textDecoration: "underline", cursor: "pointer" }}
+              >
+                {t("clikoda.flag_question")}
+              </button>
+            )
           )}
         </div>
       )}

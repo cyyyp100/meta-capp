@@ -39,7 +39,7 @@ from db.quiz_questions import (
 )
 from db.subjects import get_all_subjects, update_subject_from_answer
 from db.user import DEFAULT_USER_ID
-from services import practice, selection
+from services import lang_quiz, practice, selection
 from services.subjects import describe, owned_subjects
 from llm.ollama_client import (
     evaluate_answer_async,
@@ -95,8 +95,9 @@ def list_subjects(user_id: int = DEFAULT_USER_ID) -> list[dict]:
 
     Une matière encore sans question (document importé mais pas encore lu) reste
     listée avec `count = 0` : l'UI la montre sans la proposer, plutôt que de
-    laisser croire qu'elle n'existe pas."""
-    counts = count_quiz_questions()
+    laisser croire qu'elle n'existe pas. Une langue compte aussi ses questions
+    de langue (erreurs, leçons, lexique : services/lang_quiz.py)."""
+    counts = lang_quiz.add_counts(count_quiz_questions(), user_id)
     return [
         {**describe(subject), "count": counts.get(subject, 0)}
         for subject in owned_subjects(user_id)
@@ -158,6 +159,9 @@ def build_quiz(
         _rank_by_topic(get_quiz_base_questions(user_id, QUIZ_SEARCH_POOL, subject), terms),
         terms, count, user_id,
     )
+    # Une langue : ses questions de langue, tirées de ce que l'apprenant a
+    # rencontré (ses erreurs, ses leçons, son lexique), sans IA.
+    base.extend(lang_quiz.quiz_items(subject, count - len(base), user_id))
     if len(base) < count:
         missing = count - len(base)
         base.extend(_pick(
@@ -342,7 +346,8 @@ def evaluate_quiz_answer(
     (LLM indisponible) : l'appelant repasse alors à l'auto-évaluation plutôt que
     de bloquer la session.
     """
-    stored = _stored_reading_question(question_id)
+    # La question persistée fait foi : de lecture, ou de langue (G7).
+    stored = lang_quiz.stored_question(question_id) or _stored_reading_question(question_id)
     qtype = _question_type({"question_type": stored.get("question_type") or question_type})
     expected = str(stored.get("answer") or expected_answer or "").strip()
     options = [str(c).strip() for c in (stored.get("choices") or choices or []) if str(c).strip()]
@@ -429,6 +434,11 @@ def record_quiz_session(
     save_quiz_answers(session_id, clean)
     practice.record(session_id, _quiz_measures(clean))
     end_practice_session(session_id, duration_s)
+    # Les erreurs de langue servies (G7) : réussie, une erreur recule dans la
+    # file ; ratée, elle revient plus vite. Ici et pas à la correction : un QCM
+    # se corrige dans le navigateur, seule la séance voit toutes les réponses.
+    for answer in clean:
+        lang_quiz.on_verdict(answer["question_id"], answer["verdict"])
     return {"session_id": session_id, "metrics": quiz_metrics(clean, duration_s)}
 
 
@@ -927,7 +937,7 @@ def _clean_answer(entry: dict, index: int) -> dict | None:
         "question": str(entry.get("question") or "")[:_MAX_ANSWER_CHARS],
         "question_type": _question_type(entry),
         "category": (str(entry.get("category") or "").strip() or None),
-        "source": source if source in ("reading", "static") else "reading",
+        "source": source if source in ("reading", "static", "lang") else "reading",
         "document_id": document_id,
         "chapter_title": (str(entry.get("chapter_title") or "").strip() or None),
         "user_answer": str(entry.get("user_answer") or "")[:_MAX_ANSWER_CHARS],

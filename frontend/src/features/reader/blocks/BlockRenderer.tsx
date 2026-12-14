@@ -1,8 +1,8 @@
-import katex from "katex";
 import "katex/dist/katex.min.css";
 
 import type { ReaderBlock } from "../../../api/types";
 import { renderMarkedText, type TextMark } from "../anchorText";
+import { renderTex } from "../renderMath";
 import { CodeBlock } from "./CodeBlock";
 
 /**
@@ -50,11 +50,10 @@ export function BlockRenderer({
       return (
         <div style={{ margin: "0.7em 0", overflowX: "auto", textAlign: "center" }}>
           <span
+            // Par `renderTex`, le seul point d'entrée de KaTeX : mêmes bornes
+            // (longueur, macros définies, expansions) que tout autre texte (B5).
             dangerouslySetInnerHTML={{
-              __html: katex.renderToString(block.latex ?? "", {
-                displayMode: true,
-                throwOnError: false,
-              }),
+              __html: renderTex({ kind: "display", value: block.latex ?? "", raw: block.latex ?? "" }),
             }}
           />
         </div>
