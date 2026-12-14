@@ -362,6 +362,67 @@ def test_other_systems_never_claim_to_list_sockets(monkeypatch):
     assert loopback_owner.lists_own_sockets() is False
 
 
+def test_listeners_of_different_accounts_on_the_port_are_refused(tables):
+    """Une écoute de confiance en `::` (v6only) et une étrangère en 127.0.0.1
+    sur le même port : on ne sait laquelle a la connexion pas encore acceptée."""
+    tables(
+        [
+            _row(0, _v4(*CLIENT), _v4(*OLLAMA), ME),
+            _row(1, _v4(*OLLAMA), _v4(*CLIENT), 0, state="01", inode=0),
+            _row(2, _v4(*OLLAMA), "00000000:0000", OTHER, state="0A"),
+        ],
+        [_row(0, "0" * 32 + ":%04X" % OLLAMA[1], "0" * 32 + ":0000", SYSTEM, state="0A")],
+    )
+    assert loopback_owner.server_is_trusted(CLIENT, OLLAMA) is False
+
+
+def test_the_listener_rule_never_applies_to_a_client(tables):
+    """Côté serveur, l'autre bout est un client : une ligne établie d'inode 0 y
+    est orpheline, jamais jugée à une écoute sur son port éphémère."""
+    tables([
+        _row(0, _v4(*SERVER), _v4(*BROWSER), ME),
+        _row(1, _v4(*BROWSER), _v4(*SERVER), 0, state="01", inode=0),
+        _row(2, _v4(*BROWSER), "00000000:0000", ME, state="0A"),
+    ])
+    assert loopback_owner.client_is_trusted(SERVER, BROWSER) is False
+
+
+def test_the_probe_keeps_no_only_after_concordant_reads(monkeypatch):
+    """Une ligne sautée par une lecture non atomique ne fait pas garder « ce
+    noyau ne montre rien » : une lecture positive suffit à garder « oui »."""
+    monkeypatch.setattr(loopback_owner, "supported", lambda: True)
+    loopback_owner.forget_probe()
+    reads: list = []
+    real_rows = loopback_owner._rows
+
+    def flaky_rows():
+        reads.append(1)
+        if len(reads) == 1:
+            return []  # la ligne de la sonde est sautée
+        listener_rows = []
+        for sock in list(_open_probe_sockets):
+            listener_rows.append(sock)
+        return listener_rows or real_rows() or []
+
+    _open_probe_sockets: list = []
+    real_accept = loopback_owner.socket.socket.accept
+
+    def accept(self):
+        conn, addr = real_accept(self)
+        local = loopback_owner._endpoint_keys(*conn.getsockname())
+        remote = loopback_owner._endpoint_keys(*conn.getpeername())
+        _open_probe_sockets.append((sorted(local)[0], sorted(remote)[0], "1000", "4242", "01"))
+        return conn, addr
+
+    monkeypatch.setattr(loopback_owner.socket.socket, "accept", accept)
+    monkeypatch.setattr(loopback_owner, "_rows", flaky_rows)
+    try:
+        assert loopback_owner.lists_own_sockets() is True
+        assert len(reads) == 2
+    finally:
+        loopback_owner.forget_probe()
+
+
 def test_a_probe_that_cannot_run_refuses_and_is_never_kept(monkeypatch):
     """Relecture des correctifs : la sonde ne tournait qu'au moment de
     l'attaque, et son échec (ports occupés par un autre compte) était gardé

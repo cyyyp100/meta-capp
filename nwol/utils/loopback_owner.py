@@ -106,7 +106,7 @@ def _rows() -> list[tuple[str, str, str, str, str]] | None:
     return rows if readable else None
 
 
-def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | None:
+def _peer_uid(own: tuple[str, int], peer: tuple[str, int], *, peer_is_server: bool = False) -> int | None:
     """uid de la socket à l'AUTRE bout de la connexion `own` ↔ `peer` ; None :
     on ne peut pas savoir (voir l'en-tête du module) ; `ORPHANED` : ce bout
     n'est plus tenu par aucun processus, son uid ne vaut rien."""
@@ -124,10 +124,12 @@ def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | None:
     not_accepted = False
     peer_uid: int | None = None
     listen_keys = _listen_keys(peer[1])
-    listen_uid: int | None = None
+    listen_uids: set[int] = set()
     for local, remote, uid, inode, st in rows:
-        if st == _LISTEN and local in listen_keys and inode != "0":
-            listen_uid = _as_uid(uid, listen_uid)
+        if peer_is_server and st == _LISTEN and local in listen_keys and inode != "0":
+            found = _as_uid(uid, None)
+            if found is not None:
+                listen_uids.add(found)
         if local in own_keys and remote in peer_keys:
             own_seen = True
         elif local in peer_keys and remote in own_keys:
@@ -135,7 +137,7 @@ def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | None:
                 # Plus aucun processus ne tient la socket : son uid ne vaut
                 # rien (0 en TIME_WAIT, et 0 aussi pour une connexion encore
                 # dans la file d'`accept()` sur la plupart des noyaux).
-                if st == _ESTABLISHED:
+                if st == _ESTABLISHED and peer_is_server:
                     not_accepted = True  # pas encore acceptée : l'écoute dira
                 else:
                     orphaned = True
@@ -148,8 +150,10 @@ def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | None:
         return None
     if peer_uid is None and not_accepted:
         # Le compte de la connexion pas encore acceptée est celui de la socket
-        # d'écoute de ce port (elle a toujours son inode) ; introuvable : refus.
-        return listen_uid if listen_uid is not None else ORPHANED
+        # d'écoute de ce port (elle a toujours son inode). Introuvable, ou
+        # plusieurs écoutes de comptes différents (v6only, interface) dont on
+        # ne sait laquelle a la connexion : refus.
+        return next(iter(listen_uids)) if len(listen_uids) == 1 else ORPHANED
     if peer_uid is None and orphaned:
         return ORPHANED
     if peer_uid is None:
@@ -158,6 +162,7 @@ def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | None:
 
 
 _LISTS_OWN: bool | None = None
+_PROBE_READS = 3
 
 
 def lists_own_sockets() -> bool:
@@ -182,11 +187,18 @@ def lists_own_sockets() -> bool:
                 with accepted:
                     own = _endpoint_keys(*accepted.getsockname())
                     peer = _endpoint_keys(*client.getsockname())
-                    rows = _rows()
-                    if rows is None:
-                        raise OSError("table illisible")
-                    _LISTS_OWN = any(local in own and remote in peer for local, remote, *_rest in rows)
-                    return _LISTS_OWN
+                    # La lecture de la table n'est pas atomique : une ligne peut
+                    # être sautée. « Non » n'est gardé qu'après trois lectures
+                    # concordantes, la connexion de sonde restant ouverte.
+                    for _attempt in range(_PROBE_READS):
+                        rows = _rows()
+                        if rows is None:
+                            raise OSError("table illisible")
+                        if any(local in own and remote in peer for local, remote, *_rest in rows):
+                            _LISTS_OWN = True
+                            return True
+                    _LISTS_OWN = False
+                    return False
     except OSError:
         logger.warning("Sonde de la table des sockets impossible : refus par prudence", exc_info=True)
         return True
@@ -240,7 +252,7 @@ def server_is_trusted(client_end: tuple[str, int], server_end: tuple[str, int]) 
     appartient-elle à notre compte, à root ou à un compte système ? Un compte
     système n'est créé que par root (paquet, installateur) : il ne vaut pas
     moins que root. None : on ne sait pas."""
-    uid = _peer_uid(client_end, server_end)
+    uid = _peer_uid(client_end, server_end, peer_is_server=True)
     if uid is None:
         return None
     if uid == ORPHANED:
