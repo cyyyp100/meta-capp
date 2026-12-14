@@ -17,6 +17,18 @@ interface Rendered {
   title: string;
 }
 
+// Décodé sur place : `fetch(data:…)` relève de `connect-src`, que la CSP du
+// serveur (S9) limite à 'self' — la copie échouerait à chaque fois.
+function dataUriToBlob(dataUri: string): Blob {
+  const comma = dataUri.indexOf(",");
+  const meta = dataUri.slice(0, comma);
+  const type = meta.slice(5).split(";")[0] || "application/octet-stream";
+  const binary = atob(dataUri.slice(comma + 1));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
 export function ShareDialog({
   kind,
   payload,
@@ -48,7 +60,7 @@ export function ShareDialog({
   async function copyImage() {
     if (!rendered) return;
     try {
-      const png = await (await fetch(rendered.data_uri)).blob();
+      const png = dataUriToBlob(rendered.data_uri);
       await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
       setStatus(t("share.image_copied"));
     } catch {

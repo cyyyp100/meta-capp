@@ -36,15 +36,20 @@ def _session(mode_key: str | None = None) -> int:
 def _backdate(session_id: int, spans: list[tuple[str, int]], total_min: int) -> None:
     """Réécrit le journal : `spans` = [(mode, minute de début)], séance de
     `total_min` minutes."""
+    from datetime import datetime, timedelta, timezone
+
     from db import get_connection
 
+    # Comme en vrai : début et journal en UTC (SQLite), fin à l'heure locale
+    # (`db.sessions.end_session`).
+    start = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    ended_local = (start + timedelta(minutes=total_min)).astimezone().replace(tzinfo=None).isoformat()
     conn = get_connection()
     with conn:
         conn.execute("DELETE FROM reading_mode_changes WHERE session_id=?", (session_id,))
         conn.execute(
-            "UPDATE reading_sessions SET started_at='2026-12-09 10:00:00', "
-            "ended_at=datetime('2026-12-09 10:00:00', ?) WHERE id=?",
-            (f"+{total_min} minutes", session_id),
+            "UPDATE reading_sessions SET started_at='2026-12-09 10:00:00', ended_at=? WHERE id=?",
+            (ended_local, session_id),
         )
         for mode, minute in spans:
             conn.execute(
@@ -111,6 +116,44 @@ def test_a_session_weighs_by_the_time_spent_in_each_mode(fresh_db, spans, total,
     got_weight, got_counts = reading_modes.session_weight(session_id)
     assert got_weight == pytest.approx(weight)
     assert got_counts is counts
+
+
+@pytest.mark.skipif(not hasattr(__import__("time"), "tzset"), reason="fuseau réglable sous Unix seulement")
+@pytest.mark.parametrize("zone", ["Europe/Paris", "America/New_York", "Asia/Tokyo"])
+def test_the_weight_holds_in_any_time_zone_when_the_session_really_ends(fresh_db, monkeypatch, zone):
+    """Le journal est en UTC, `end_session` écrit la fin à l'heure locale : le
+    dernier tronçon ne prend ni ne perd le décalage horaire. 15 min d'Étude puis
+    5 min de Lecture, fermée par le vrai `end_session`."""
+    import time
+
+    from db import get_connection
+    from db.sessions import end_session
+    from services import preferences, reading_modes
+
+    # `monkeypatch.context()`, jamais `undo()` : la base de test passe aussi par monkeypatch.
+    with monkeypatch.context() as zone_patch:
+        zone_patch.setenv("TZ", zone)
+        time.tzset()
+        session_id = _session("etude")
+        conn = get_connection()
+        with conn:
+            conn.execute(
+                "UPDATE reading_mode_changes SET changed_at=datetime('now','-20 minutes') WHERE session_id=?",
+                (session_id,),
+            )
+        preferences.update_preferences({"reading_mode": "lecture"})
+        reading_modes.record(session_id)
+        with conn:
+            conn.execute(
+                "UPDATE reading_mode_changes SET changed_at=datetime('now','-5 minutes') "
+                "WHERE session_id=? AND mode='lecture'",
+                (session_id,),
+            )
+        end_session(session_id, duration_s=1200)
+        weight, counts = reading_modes.session_weight(session_id)
+    time.tzset()
+    assert weight == pytest.approx((1.0 * 15 + 0.25 * 5) / 20, abs=0.01)
+    assert counts is True
 
 
 def test_a_session_without_a_log_weighs_by_its_mode(fresh_db):

@@ -83,6 +83,18 @@ def _parse(value) -> datetime | None:
         return None
 
 
+def _local_to_utc(value) -> datetime | None:
+    """`ended_at` est écrit à l'heure locale (`db.sessions.end_session`), le
+    journal des modes en UTC (`datetime('now')` de SQLite) : on ramène la fin
+    en UTC naïve avant de soustraire."""
+    at = _parse(value)
+    if at is None:
+        return None
+    if at.tzinfo is None:
+        at = at.astimezone()  # naïve = heure locale
+    return at.astimezone(timezone.utc).replace(tzinfo=None)
+
+
 def session_weight(session_id: int) -> tuple[float, bool]:
     """Le poids de la séance sur le profil, et si elle compte dans
     `sessions_count` — au prorata du temps passé dans chaque mode.
@@ -97,7 +109,7 @@ def session_weight(session_id: int) -> tuple[float, bool]:
     if not changes:
         mode = get(log["mode"])
         return mode.profile_weight, mode.counts_as_session
-    end = _parse(log["ended_at"]) or datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+    end = _local_to_utc(log["ended_at"]) or datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
     spans = []
     for index, (mode, at) in enumerate(changes):
         until = changes[index + 1][1] if index + 1 < len(changes) else end
