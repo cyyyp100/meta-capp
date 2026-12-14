@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 
 import { MATH_FORMULA_MAX_CHARS } from "../../config/limits";
-import { renderMathToHtml, splitMath, texIsRenderable } from "./renderMath";
+import { renderMathToHtml, splitInlineText, splitMath, texIsRenderable } from "./renderMath";
 
 describe("renderMathToHtml — anti-XSS", () => {
   it("échappe le HTML hors formules", () => {
@@ -107,6 +107,36 @@ describe("renderMathToHtml — formules", () => {
     const html = renderMathToHtml("5$ et 10$");
     expect(html).not.toContain("katex");
     expect(html).toBe("5$ et 10$");
+  });
+});
+
+// Une phrase entière dans un seul `$…$`, la prose en `\text{…}` (carte 47 de la
+// base de dev) : KaTeX ne la coupait qu'après `=` ou `+`, elle débordait de la carte.
+describe("splitInlineText — la prose d'une formule en ligne redevient du texte", () => {
+  it("sort les \\text{…} de premier niveau", () => {
+    expect(splitInlineText("u_{n+2} \\text{ est estimé par } \\frac{5}{3}^{n}")).toEqual([
+      { kind: "tex", value: "u_{n+2} " },
+      { kind: "text", value: " est estimé par " },
+      { kind: "tex", value: " \\frac{5}{3}^{n}" },
+    ]);
+  });
+
+  it("laisse un \\text en indice, en exposant, en argument ou imbriqué", () => {
+    for (const tex of ["x_\\text{max}", "x^{\\text{eff}}", "\\frac{\\text{a}}{b}", "\\text{a $b$}", "\\text{\\textbf{a}}"]) {
+      expect(splitInlineText(tex).every((p) => p.kind === "tex")).toBe(true);
+    }
+  });
+
+  it("rend la prose en texte échappé, sans KaTeX autour", () => {
+    const html = renderMathToHtml("$u_n \\text{ croît & <b>vite</b> à 50\\% }$.");
+    expect(html.match(/class="katex"/g)?.length).toBe(1);
+    expect(html).toContain(" croît &amp; &lt;b&gt;vite&lt;/b&gt; à 50% ");
+    expect(html).not.toContain("<b>");
+  });
+
+  it("garde un \\text en bloc dans KaTeX", () => {
+    const html = renderMathToHtml("$$a \\text{ et } b$$");
+    expect(html.match(/class="katex"/g)?.length).toBe(1);
   });
 });
 

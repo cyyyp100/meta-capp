@@ -152,21 +152,90 @@ export function texIsRenderable(tex: string): boolean {
   return tex.length <= MATH_FORMULA_MAX_CHARS && !MACRO_DEFINITION_RE.test(tex);
 }
 
+// Le texte d'un `\text{…}` qui ne porte que des caractères échappés simples
+// (`\%`, `\&`, `\_`, `\{`, `\}`, `\$`, `\#`) : tout autre `\`, une accolade ou
+// un `$` imbriqué, et le texte reste à KaTeX.
+const PLAIN_TEXT_ARG_RE = /^(?:[^\\{}$]|\\[%&_{}$#])*$/;
+const TEXT_COMMAND_RE = /\\(?:text|textrm|textnormal|mbox)\s*\{/y;
+
+/**
+ * Une formule en ligne coupée en morceaux de TeX et de prose : chaque
+ * `\text{…}` de premier niveau (hors indice, exposant ou argument d'une
+ * commande) redevient du texte. Le LLM écrit parfois toute une phrase dans un
+ * seul `$…$`, la prose en `\text{…}` ; KaTeX ne coupe une ligne qu'après une
+ * relation ou un opérateur du premier niveau, et la phrase débordait de la
+ * carte (« Révision éclair », déc. 2026). En texte, elle passe à la ligne.
+ */
+export function splitInlineText(tex: string): { kind: "tex" | "text"; value: string }[] {
+  const parts: { kind: "tex" | "text"; value: string }[] = [];
+  let depth = 0;
+  let start = 0;
+  let i = 0;
+  while (i < tex.length) {
+    const c = tex[i];
+    if (c === "\\" && depth === 0) {
+      TEXT_COMMAND_RE.lastIndex = i;
+      const m = TEXT_COMMAND_RE.exec(tex);
+      if (m) {
+        const before = tex.slice(start, i);
+        // Argument de `^`, `_` ou d'une commande (`\mathbf\text{…}`) : on n'y touche pas.
+        const argOf = /(?:[\^_]|\\[A-Za-z]+)\s*$/.test(before);
+        const close = tex.indexOf("}", i + m[0].length);
+        const body = close > 0 ? tex.slice(i + m[0].length, close) : "";
+        if (!argOf && close > 0 && PLAIN_TEXT_ARG_RE.test(body)) {
+          if (before.trim()) parts.push({ kind: "tex", value: before });
+          else if (before) parts.push({ kind: "text", value: " " });
+          parts.push({ kind: "text", value: body.replace(/\\([%&_{}$#])/g, "$1") });
+          i = close + 1;
+          start = i;
+          continue;
+        }
+      }
+    }
+    if (c === "\\") {
+      i += 2; // `\{`, `\}` : ni ouvrante ni fermante
+      continue;
+    }
+    if (c === "{") depth += 1;
+    else if (c === "}") depth = Math.max(0, depth - 1);
+    i += 1;
+  }
+  const rest = tex.slice(start);
+  if (rest.trim()) parts.push({ kind: "tex", value: rest });
+  else if (rest && parts.length) parts.push({ kind: "text", value: " " });
+  return parts;
+}
+
 /**
  * Une formule en HTML KaTeX (trust=false : aucun lien ni attribut actif). Trop
  * longue ou définissant une macro (`texIsRenderable`), elle s'affiche telle
- * qu'écrite, échappée.
+ * qu'écrite, échappée. En ligne, sa prose (`\text{…}`) sort de KaTeX
+ * (`splitInlineText`) pour pouvoir passer à la ligne.
  */
 export function renderTex(segment: MathSegment): string {
   if (!texIsRenderable(segment.value)) return escapeHtml(segment.raw);
+  if (segment.kind === "inline") {
+    const parts = splitInlineText(segment.value);
+    if (parts.some((p) => p.kind === "text")) {
+      return parts
+        .map((p) =>
+          p.kind === "text" ? escapeHtml(p.value) : renderKatex(p.value, false, segment.raw),
+        )
+        .join("");
+    }
+  }
+  return renderKatex(segment.value, segment.kind === "display", segment.raw);
+}
+
+function renderKatex(tex: string, displayMode: boolean, raw: string): string {
   try {
-    return katex.renderToString(segment.value, {
+    return katex.renderToString(tex, {
       throwOnError: false,
-      displayMode: segment.kind === "display",
+      displayMode,
       maxExpand: MATH_MAX_EXPAND,
     });
   } catch {
-    return escapeHtml(segment.raw);
+    return escapeHtml(raw);
   }
 }
 

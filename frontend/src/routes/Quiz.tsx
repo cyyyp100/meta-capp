@@ -1142,7 +1142,7 @@ function DeferredCorrections({
             <MathText text={entry.question} className="block text-sm font-semibold" />
             <div className="mt-2 text-[13px] text-[var(--text-soft)]">
               <span className="font-semibold">{t("quiz.your_answer")} : </span>
-              {entry.user_answer}
+              <MathText text={entry.user_answer} />
             </div>
             {correction ? (
               <Correction result={correction} share={{ question: entry.question, user_answer: entry.user_answer }} />
