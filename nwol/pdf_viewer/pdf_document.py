@@ -27,7 +27,7 @@ def _font_name(text_object) -> str:
     if not font:
         return ""
     size = pdfium_c.FPDFFont_GetBaseFontName(font, None, 0)
-    if size <= 0 or size > 512:
+    if size <= 0 or size > settings.PDF_FONT_NAME_MAX_BYTES:
         return ""
     buffer = ctypes.create_string_buffer(size)
     pdfium_c.FPDFFont_GetBaseFontName(font, buffer, size)

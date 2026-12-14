@@ -118,6 +118,24 @@ def test_page_questions_are_validated_like_any_model_output():
     assert questions[1]["explanation"] and questions[3]["choices"] == []
 
 
+def test_hostile_page_questions_are_bounded_by_named_settings(monkeypatch):
+    """Relecture de G : les bornes étaient des 1000 en dur, et un choix de QCM
+    n'en avait aucune (gardé et affiché tel quel)."""
+    from llm.schema_json import parse_intensive_questions
+
+    monkeypatch.setattr(settings, "INTENSIVE_QUESTION_MAX_CHARS", 40)
+    monkeypatch.setattr(settings, "INTENSIVE_CHOICE_MAX_CHARS", 12)
+    qcm = {"question_type": "qcm", "question": "Que capte la chlorophylle ?",
+           "choices": ["La lumière", "L'eau", "Le sel"], "expected_answer": "La lumière", "explanation": "x"}
+    raw = {"questions": [
+        {"unit": 1, **qcm},
+        {"unit": 2, **qcm, "choices": ["La lumière", "L'eau", "Le sel" + " très long" * 50]},
+        {"unit": 3, **qcm, "question": "Q" * 41 + " ?"},
+        {"unit": 4, "question_type": "open", "question": "Pourquoi ?", "expected_answer": "R" * 41},
+    ]}
+    assert set(parse_intensive_questions(raw)) == {1}
+
+
 def test_the_fallback_question_is_a_cloze_qcm_without_the_model():
     from core.answers import resolve_expected_choice
     from services import intensive

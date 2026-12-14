@@ -212,3 +212,17 @@ def test_the_client_builds_the_prompt_for_the_image_it_sends(monkeypatch):
     (without, no_images), (with_image, images) = sent
     assert "image" not in without.lower() and no_images == []
     assert "image" in with_image.lower() and images == ["/tmp/page.png"]
+
+
+def test_a_font_name_too_long_is_ignored(tmp_path, monkeypatch):
+    """Relecture de B6–B9 : la taille du nom de police vient de l'auteur du PDF ;
+    sa borne est un réglage nommé, et au-delà le nom est ignoré. (PDFium tronque
+    déjà un nom PDF trop long : la borne s'éprouve en l'abaissant.)"""
+    from pdf_viewer.pdf_document import PdfDocument
+
+    path = _pdf_with_fonts(tmp_path / "police.pdf", [("CMSY10", "abc")] * 4)
+    with PdfDocument(path) as doc:
+        assert doc.page_visuals(1)["math_font_objects"] == 4
+    monkeypatch.setattr(settings, "PDF_FONT_NAME_MAX_BYTES", 4)
+    with PdfDocument(path) as doc:
+        assert doc.page_visuals(1)["math_font_objects"] == 0

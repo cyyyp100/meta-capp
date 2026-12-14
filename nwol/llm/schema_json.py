@@ -642,14 +642,19 @@ def parse_intensive_questions(raw: str | dict) -> dict | None:
         qtype = "qcm" if str(item.get("question_type") or "").strip().lower() == "qcm" else "open"
         question = _coerce_text(item.get("question"))
         expected = _coerce_text(item.get("expected_answer"))
-        if not _non_empty_str(question) or not _non_empty_str(expected) or len(question) > 1000:
+        limit = settings.INTENSIVE_QUESTION_MAX_CHARS
+        if not _non_empty_str(question) or not _non_empty_str(expected):
+            continue
+        if len(question) > limit or len(expected) > limit:
             continue
         choices = [c.strip() for c in _coerce_str_list(item.get("choices", [])) if c.strip()][:4]
+        if any(len(c) > settings.INTENSIVE_CHOICE_MAX_CHARS for c in choices):
+            continue
         entry: dict = {
             "question_type": qtype,
             "question": repair_common_inline_math_artifacts(question.strip()),
             "choices": [repair_common_inline_math_artifacts(c) for c in choices],
-            "expected_answer": repair_common_inline_math_artifacts(expected.strip()[:1000]),
+            "expected_answer": repair_common_inline_math_artifacts(expected.strip()),
         }
         if qtype == "qcm":
             if len(entry["choices"]) < 3 or not resolve_expected_choice(entry["expected_answer"], entry["choices"]):

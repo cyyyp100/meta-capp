@@ -176,7 +176,7 @@ def create_from_selection(body: SelectionSaveBody) -> dict:
             proposed=body.proposed,
         )
     except ValueError:
-        raise HTTPException(status_code=422, detail="Carte vide ou trop longue")
+        raise HTTPException(status_code=422, detail="card_invalid")
     return {"cards": cards}
 
 

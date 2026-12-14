@@ -83,7 +83,7 @@ export function IntensiveBar({
           <option value="">{t("intensive.start_chapter")}</option>
           {chapters.map((c, i) => (
             <option key={`${c.page_start}-${i}`} value={c.page_start}>
-              {c.title} (p. {c.page_start})
+              {t("intensive.chapter_option", { title: c.title, page: c.page_start })}
             </option>
           ))}
         </select>

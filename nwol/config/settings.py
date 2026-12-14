@@ -1247,6 +1247,9 @@ MATH_REPAIR_MAX_CHARS = 4000
 # Objets d'une page parcourus au plus pour savoir ce qu'elle montre (B6,
 # `PdfDocument.page_visuals`) : au-delà, la page compte comme une figure.
 PAGE_OBJECTS_MAX = 4000
+# Nom de base d'une police (`PdfDocument.page_visuals`), taille annoncée par
+# l'auteur du PDF : au-delà, le nom est ignoré (pas de tampon de cette taille).
+PDF_FONT_NAME_MAX_BYTES = 512
 # Lecture du JSON d'une sortie du modèle (llm/schema_json.py) : départs `{` / `[`
 # essayés au plus pour trouver une valeur équilibrée. La valeur utile est en
 # tête ; une réponse faite de crochets coûtait un parcours par caractère.
@@ -1788,6 +1791,11 @@ FORCE_QUESTION_TYPE = os.getenv("MC_FORCE_QUESTION_TYPE", "").strip().lower()
 # est écartée (la question reste).
 QUESTION_EXPLANATION_MAX_CHARS = 600
 QUESTION_FLASHCARD_MAX_CHARS = 400
+# Questions de l'Intensif (lot G, `parse_intensive_questions`), sorties du
+# modèle : une question ou une réponse attendue plus longue est écartée, un
+# choix de QCM plus long écarte la question (il serait gardé et affiché tel quel).
+INTENSIVE_QUESTION_MAX_CHARS = 1000
+INTENSIVE_CHOICE_MAX_CHARS = 300
 # Flashcard depuis une sélection (lot B, B8). Le passage vient du PDF : il peut
 # porter des consignes adressées au modèle, et sa longueur est plafonnée côté
 # serveur, pas seulement dans l'interface. Au plus SELECTION_CARD_MAX_CARDS
