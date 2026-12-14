@@ -349,6 +349,27 @@ def test_a_question_asked_while_its_page_is_prepared_is_served_at_the_end(client
     assert len(got) == 1
 
 
+def test_the_background_preparation_is_its_own_queue_task(client, tmp_path, make_pdf, monkeypatch):
+    """La préparation en fond part sous `intensive_prefetch` (suspendue en
+    économe par la file), la question attendue sous `intensive_questions`."""
+    from llm import ollama_client
+    from services import intensive
+
+    labels: list = []
+    def run(label, prompt, parser, ok, err, model=""):
+        labels.append(label)
+        ok({})  # la page ne reste pas « en cours » pour les tests suivants
+
+    monkeypatch.setattr(ollama_client, "_run_json_async", run)
+    doc_id, _path = _doc(tmp_path, make_pdf, pages=[TWO_UNITS] * 2)
+    intensive.forget()
+    intensive.prepare_page(doc_id, 1)
+    intensive.prepare_page(doc_id, 2, background=False)
+    assert labels == ["intensive_prefetch", "intensive_questions"]
+    assert "intensive_prefetch" in settings.OLLAMA_BACKGROUND_TASKS
+    assert settings.OLLAMA_TASK_OPTIONS["intensive_prefetch"] == settings.OLLAMA_TASK_OPTIONS["intensive_questions"]
+
+
 def test_economy_mode_prepares_nothing_in_the_background(client, tmp_path, make_pdf, monkeypatch):
     """Mode économe : aucune préparation en fond (ouverture, page suivante) ne
     passe devant la question de l'élève ; celle qu'on attend se prépare

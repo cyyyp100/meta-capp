@@ -93,6 +93,9 @@ _TASK_PRIORITY: dict[str, int] = {
     # Questions d'une page en Intensif : attendues quand l'élève est sur la
     # page (sinon préparées en fond, cf. services/intensive.prepare_page).
     "intensive_questions":      2,
+    # La même, préparée en fond pour la page suivante : enfilée sous
+    # `background_tasks()` (décalage de fond), suspendue en mode économe.
+    "intensive_prefetch":       2,
     "assistant_answer":         3,
     "evaluation":               4,
     "rephrasing":               5,
@@ -1038,13 +1041,16 @@ def make_standalone_flashcard_async(
     return _run_json_async("flashcard_standalone", prompt, parse_flashcard, on_success, on_error, model)
 
 
-def generate_intensive_questions_async(context: dict, on_success, on_error, model: str = "") -> None:
-    """Les questions d'une page en Intensif, une par unité, en un seul appel (lot G)."""
+def generate_intensive_questions_async(
+    context: dict, on_success, on_error, model: str = "", *, label: str = "intensive_questions"
+) -> None:
+    """Les questions d'une page en Intensif, une par unité, en un seul appel (lot G).
+    `label` : `intensive_prefetch` quand la page se prépare en fond."""
     prompt = build_intensive_questions_prompt(
         units=context.get("units") or [],
         doc_title=context.get("doc_title") or "",
     )
-    return _run_json_async("intensive_questions", prompt, parse_intensive_questions, on_success, on_error, model)
+    return _run_json_async(label, prompt, parse_intensive_questions, on_success, on_error, model)
 
 
 def make_selection_flashcards_async(context: dict, on_success, on_error, model: str = "") -> None:

@@ -45,6 +45,10 @@ ROOT_UID = 0
 # autre compte qui écrit sa requête puis ferme aussitôt passerait pour root.
 # Un tel client ne lira jamais la réponse : on refuse.
 ORPHANED = -1
+# Même réponse quand NOTRE bout a disparu de la table alors que ce noyau y
+# montre nos connexions (`lists_own_sockets`) : l'autre bout a fermé par un RST
+# (`SO_LINGER` à 0), ce qui retire les deux lignes d'un coup. Sans cette règle,
+# la garde « ne savait pas » et s'effaçait — et la requête déjà reçue passait.
 
 _warned_unknown = False
 
@@ -71,9 +75,14 @@ def _endpoint_keys(ip: str, port: int) -> frozenset[str]:
     return frozenset({f"{v4}:{int(port):04X}", f"{mapped}:{int(port):04X}"})
 
 
-def _rows() -> list[tuple[str, str, str, str]] | None:
-    """(bout local, bout distant, uid, inode) de chaque socket ; None si aucune table n'est lisible."""
-    rows: list[tuple[str, str, str, str]] = []
+# État ESTABLISHED dans la table (colonne `st`).
+_ESTABLISHED = "01"
+
+
+def _rows() -> list[tuple[str, str, str, str, str]] | None:
+    """(bout local, bout distant, uid, inode, état) de chaque socket ; None si
+    aucune table n'est lisible."""
+    rows: list[tuple[str, str, str, str, str]] = []
     readable = False
     for path in TCP_TABLES:
         try:
@@ -83,7 +92,7 @@ def _rows() -> list[tuple[str, str, str, str]] | None:
                 for line in handle:
                     parts = line.split()
                     if len(parts) > 9:
-                        rows.append((parts[1].upper(), parts[2].upper(), parts[7], parts[9]))
+                        rows.append((parts[1].upper(), parts[2].upper(), parts[7], parts[9], parts[3].upper()))
         except OSError:
             continue
     return rows if readable else None
@@ -105,11 +114,15 @@ def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | None:
     own_seen = False
     orphaned = False
     peer_uid: int | None = None
-    for local, remote, uid, inode in rows:
+    for local, remote, uid, inode, st in rows:
         if local in own_keys and remote in peer_keys:
             own_seen = True
         elif local in peer_keys and remote in own_keys:
-            if inode == "0":
+            # Inode 0 : plus aucun processus ne tient la socket — sauf une
+            # connexion établie encore dans la file d'`accept()` du serveur
+            # (Ollama qui n'a pas encore accepté) : son uid, hérité de la
+            # socket d'écoute, compte.
+            if inode == "0" and st != _ESTABLISHED:
                 orphaned = True
                 continue
             try:
@@ -117,6 +130,8 @@ def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | None:
             except ValueError:
                 continue
     if not own_seen:
+        if lists_own_sockets():
+            return ORPHANED
         _warn_unknown("notre propre socket n'y figure pas")
         return None
     if peer_uid is None and orphaned:
@@ -124,6 +139,28 @@ def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | None:
     if peer_uid is None:
         _warn_unknown("l'autre bout n'y figure pas (autre machine virtuelle, noyau durci)")
     return peer_uid
+
+
+@functools.lru_cache(maxsize=1)
+def lists_own_sockets() -> bool:
+    """Ce noyau montre-t-il nos propres connexions locales dans la table ?
+    Sondé une fois, par une connexion de nous à nous. Faux sous WSL1 ou dans un
+    bac à sable : notre bout absent n'y prouve alors rien."""
+    if not supported():
+        return False
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            with socket.create_connection(listener.getsockname(), timeout=2) as client:
+                accepted, _ = listener.accept()
+                with accepted:
+                    own = _endpoint_keys(*accepted.getsockname())
+                    peer = _endpoint_keys(*client.getsockname())
+                    rows = _rows() or []
+                    return any(local in own and remote in peer for local, remote, *_rest in rows)
+    except OSError:
+        return False
 
 
 def _warn_unknown(why: str) -> None:

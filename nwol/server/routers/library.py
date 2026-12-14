@@ -420,7 +420,7 @@ def thumbnail_image(doc_id: int) -> FileResponse:
     except SlowDocument:
         raise HTTPException(status_code=404, detail="pdf_slow", headers={"Cache-Control": "no-store"})
     if path is None:
-        raise HTTPException(status_code=404, detail="Document introuvable")
+        raise HTTPException(status_code=404, detail="document_not_found")
     return FileResponse(path, media_type="image/png", headers={"Cache-Control": "max-age=31536000, immutable"})
 
 

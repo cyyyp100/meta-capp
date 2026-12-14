@@ -10,6 +10,7 @@
 # (server/routers/reading.py) et l'interface ne font que l'appliquer.
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 import random
@@ -325,7 +326,10 @@ def prepare_page(
         done({})
 
     context = {"units": [{"rank": u["rank"], "text": u["text"]} for u in units], "doc_title": doc.get("title") or ""}
-    run = generator or ollama_client.generate_intensive_questions_async
+    run = generator
+    if run is None:
+        task = INTENSIVE_PREFETCH_TASK if background else "intensive_questions"
+        run = functools.partial(ollama_client.generate_intensive_questions_async, label=task)
     try:
         if background:
             with ollama_client.background_tasks():

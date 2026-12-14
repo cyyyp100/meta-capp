@@ -216,6 +216,10 @@ OLLAMA_TASK_OPTIONS: dict[str, dict] = {
     # ~300 tokens lus, 64 écrits — assez pour mesurer, trop peu pour attendre.
     "calibration":              {"num_ctx": 2048, "num_predict": 64, "temperature": 0.1},
 }
+# La même génération que `intensive_questions`, lancée EN FOND (page suivante,
+# page de reprise) : son propre libellé pour que la file la suspende en mode
+# économe (OLLAMA_BACKGROUND_TASKS) ; mêmes options, même prompt.
+OLLAMA_TASK_OPTIONS["intensive_prefetch"] = OLLAMA_TASK_OPTIONS["intensive_questions"]
 
 # ── Catalogue des modèles ─────────────────────────────────────────────────────
 # Le modèle n'est plus un nom en dur : c'est une donnée. Cette table est le SEUL
@@ -457,9 +461,10 @@ OLLAMA_BACKGROUND_TASKS: frozenset[str] = frozenset({
     "intensive_prefetch",
 })
 # Libellé de la préparation EN FOND des questions de l'Intensif (page suivante,
-# page de reprise à l'ouverture) : suspendue en mode économe comme les autres
-# tâches de fond. La question qu'on attend, elle, reste `intensive_questions`,
-# servie au premier plan (question de secours après INTENSIVE_QUESTION_WAIT_S).
+# page de reprise à l'ouverture) : une vraie tâche de la file
+# (OLLAMA_TASK_OPTIONS), suspendue en mode économe comme les autres tâches de
+# fond. La question qu'on attend, elle, reste `intensive_questions`, servie au
+# premier plan (question de secours après INTENSIVE_QUESTION_WAIT_S).
 INTENSIVE_PREFETCH_TASK = "intensive_prefetch"
 
 

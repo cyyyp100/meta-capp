@@ -52,6 +52,7 @@ def tables(tmp_path, monkeypatch):
     tcp, tcp6 = tmp_path / "tcp", tmp_path / "tcp6"
     monkeypatch.setattr(loopback_owner, "TCP_TABLES", (str(tcp), str(tcp6)))
     monkeypatch.setattr(loopback_owner, "supported", lambda: True)
+    monkeypatch.setattr(loopback_owner, "lists_own_sockets", lambda: True)
     monkeypatch.setattr(loopback_owner.os, "getuid", lambda: ME, raising=False)
     login_defs = tmp_path / "login.defs"
     login_defs.write_text("UID_MIN\t\t\t 1000\n")
@@ -99,9 +100,11 @@ def test_a_client_outside_the_table_says_nothing(tables):
     assert loopback_owner.client_is_trusted(SERVER, BROWSER) is None
 
 
-def test_a_table_without_our_own_socket_says_nothing(tables):
-    """WSL1, bac à sable : si notre propre bout n'y figure pas, la table ne
-    prouve rien — la garde s'efface plutôt que de tout refuser."""
+def test_a_table_without_our_own_socket_says_nothing(tables, monkeypatch):
+    """WSL1, bac à sable : si ce noyau ne montre pas nos propres connexions,
+    notre bout absent ne prouve rien — la garde s'efface plutôt que de tout
+    refuser."""
+    monkeypatch.setattr(loopback_owner, "lists_own_sockets", lambda: False)
     _browser_connects(tables, uid=OTHER, own_visible=False)
     assert loopback_owner.client_is_trusted(SERVER, BROWSER) is None
 
@@ -158,6 +161,14 @@ def test_a_client_that_already_closed_is_refused(tables, state, uid):
     assert loopback_owner.client_is_trusted(SERVER, BROWSER) is False
 
 
+def test_a_connection_reset_by_its_client_is_refused(tables):
+    """Relecture des correctifs : un autre compte écrit sa requête puis ferme par
+    un RST (SO_LINGER à 0). Les deux lignes quittent la table ; sur un noyau qui
+    montre nos connexions, ce n'est pas « on ne sait pas » : on refuse."""
+    tables([_row(0, _v4(*SERVER), "00000000:0000", ME, state="0A")])  # notre écoute seule
+    assert loopback_owner.client_is_trusted(SERVER, BROWSER) is False
+
+
 def test_a_live_socket_wins_over_an_old_one_of_the_same_ports(tables):
     """Une ancienne connexion des mêmes ports encore en TIME_WAIT ne fait pas
     refuser la nouvelle, tenue par notre compte."""
@@ -167,6 +178,22 @@ def test_a_live_socket_wins_over_an_old_one_of_the_same_ports(tables):
         _row(2, _v4(*BROWSER), _v4(*SERVER), ME),
     ])
     assert loopback_owner.client_is_trusted(SERVER, BROWSER) is True
+
+
+def test_an_ollama_connection_not_yet_accepted_counts_by_its_uid(tables):
+    """Relecture des correctifs : juste après `connect()`, la socket d'Ollama
+    attend encore dans sa file d'`accept()` — établie, inode 0, uid hérité de
+    l'écoute. Elle n'est pas orpheline : Ollama n'est pas refusé à tort."""
+    tables([
+        _row(0, _v4(*CLIENT), _v4(*OLLAMA), ME),
+        _row(1, _v4(*OLLAMA), _v4(*CLIENT), SYSTEM, state="01", inode=0),
+    ])
+    assert loopback_owner.server_is_trusted(CLIENT, OLLAMA) is True
+    tables([
+        _row(0, _v4(*CLIENT), _v4(*OLLAMA), ME),
+        _row(1, _v4(*OLLAMA), _v4(*CLIENT), OTHER, state="01", inode=0),
+    ])
+    assert loopback_owner.server_is_trusted(CLIENT, OLLAMA) is False
 
 
 def test_an_ollama_socket_without_a_process_is_refused(tables):
@@ -313,3 +340,20 @@ def test_a_real_loopback_connection_belongs_to_this_account():
         client.close()
         accepted.close()
         listener.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/net/tcp n'existe que sous Linux")
+def test_an_ordinary_kernel_lists_our_own_connections():
+    """La sonde qui distingue « connexion coupée » de « noyau qui ne montre
+    rien » : sur un Linux ordinaire (CI), nos connexions y figurent."""
+    loopback_owner.lists_own_sockets.cache_clear()
+    assert loopback_owner.lists_own_sockets() is True
+
+
+def test_other_systems_never_claim_to_list_sockets(monkeypatch):
+    monkeypatch.setattr(loopback_owner, "supported", lambda: False)
+    loopback_owner.lists_own_sockets.cache_clear()
+    try:
+        assert loopback_owner.lists_own_sockets() is False
+    finally:
+        loopback_owner.lists_own_sockets.cache_clear()
