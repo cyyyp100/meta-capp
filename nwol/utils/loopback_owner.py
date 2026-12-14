@@ -75,8 +75,16 @@ def _endpoint_keys(ip: str, port: int) -> frozenset[str]:
     return frozenset({f"{v4}:{int(port):04X}", f"{mapped}:{int(port):04X}"})
 
 
-# État ESTABLISHED dans la table (colonne `st`).
+# États dans la table (colonne `st`).
 _ESTABLISHED = "01"
+_LISTEN = "0A"
+_ANY_V6 = "0" * 32
+
+
+def _listen_keys(port: int) -> frozenset[str]:
+    """Les écritures possibles d'une écoute sur `port` : adresse locale, toutes
+    les adresses (0.0.0.0), ou `::` en IPv6."""
+    return _endpoint_keys("127.0.0.1", port) | _endpoint_keys("0.0.0.0", port) | {f"{_ANY_V6}:{int(port):04X}"}
 
 
 def _rows() -> list[tuple[str, str, str, str, str]] | None:
@@ -113,27 +121,35 @@ def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | None:
         return None
     own_seen = False
     orphaned = False
+    not_accepted = False
     peer_uid: int | None = None
+    listen_keys = _listen_keys(peer[1])
+    listen_uid: int | None = None
     for local, remote, uid, inode, st in rows:
+        if st == _LISTEN and local in listen_keys and inode != "0":
+            listen_uid = _as_uid(uid, listen_uid)
         if local in own_keys and remote in peer_keys:
             own_seen = True
         elif local in peer_keys and remote in own_keys:
-            # Inode 0 : plus aucun processus ne tient la socket — sauf une
-            # connexion établie encore dans la file d'`accept()` du serveur
-            # (Ollama qui n'a pas encore accepté) : son uid, hérité de la
-            # socket d'écoute, compte.
-            if inode == "0" and st != _ESTABLISHED:
-                orphaned = True
+            if inode == "0":
+                # Plus aucun processus ne tient la socket : son uid ne vaut
+                # rien (0 en TIME_WAIT, et 0 aussi pour une connexion encore
+                # dans la file d'`accept()` sur la plupart des noyaux).
+                if st == _ESTABLISHED:
+                    not_accepted = True  # pas encore acceptée : l'écoute dira
+                else:
+                    orphaned = True
                 continue
-            try:
-                peer_uid = int(uid)
-            except ValueError:
-                continue
+            peer_uid = _as_uid(uid, peer_uid)
     if not own_seen:
         if lists_own_sockets():
             return ORPHANED
         _warn_unknown("notre propre socket n'y figure pas")
         return None
+    if peer_uid is None and not_accepted:
+        # Le compte de la connexion pas encore acceptée est celui de la socket
+        # d'écoute de ce port (elle a toujours son inode) ; introuvable : refus.
+        return listen_uid if listen_uid is not None else ORPHANED
     if peer_uid is None and orphaned:
         return ORPHANED
     if peer_uid is None:
@@ -141,26 +157,52 @@ def _peer_uid(own: tuple[str, int], peer: tuple[str, int]) -> int | None:
     return peer_uid
 
 
-@functools.lru_cache(maxsize=1)
+_LISTS_OWN: bool | None = None
+
+
 def lists_own_sockets() -> bool:
     """Ce noyau montre-t-il nos propres connexions locales dans la table ?
-    Sondé une fois, par une connexion de nous à nous. Faux sous WSL1 ou dans un
-    bac à sable : notre bout absent n'y prouve alors rien."""
+    Sondé par une connexion de nous à nous, au démarrage du serveur
+    (`server.app`), et gardé. Faux sous WSL1 ou dans un bac à sable : notre
+    bout absent n'y prouve alors rien. Une sonde qui n'a pas pu tourner (ports
+    occupés par un autre compte…) n'est jamais gardée, et vaut Vrai sous
+    Linux : la garde refuse plutôt que de s'effacer."""
+    global _LISTS_OWN
+    if _LISTS_OWN is not None:
+        return _LISTS_OWN
     if not supported():
         return False
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen(1)
+            listener.settimeout(2)
             with socket.create_connection(listener.getsockname(), timeout=2) as client:
                 accepted, _ = listener.accept()
                 with accepted:
                     own = _endpoint_keys(*accepted.getsockname())
                     peer = _endpoint_keys(*client.getsockname())
-                    rows = _rows() or []
-                    return any(local in own and remote in peer for local, remote, *_rest in rows)
+                    rows = _rows()
+                    if rows is None:
+                        raise OSError("table illisible")
+                    _LISTS_OWN = any(local in own and remote in peer for local, remote, *_rest in rows)
+                    return _LISTS_OWN
     except OSError:
-        return False
+        logger.warning("Sonde de la table des sockets impossible : refus par prudence", exc_info=True)
+        return True
+
+
+def forget_probe() -> None:
+    """Oublie le résultat de la sonde (tests)."""
+    global _LISTS_OWN
+    _LISTS_OWN = None
+
+
+def _as_uid(value: str, current: int | None) -> int | None:
+    try:
+        return int(value)
+    except ValueError:
+        return current
 
 
 def _warn_unknown(why: str) -> None:

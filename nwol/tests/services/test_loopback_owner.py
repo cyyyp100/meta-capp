@@ -180,20 +180,26 @@ def test_a_live_socket_wins_over_an_old_one_of_the_same_ports(tables):
     assert loopback_owner.client_is_trusted(SERVER, BROWSER) is True
 
 
-def test_an_ollama_connection_not_yet_accepted_counts_by_its_uid(tables):
-    """Relecture des correctifs : juste après `connect()`, la socket d'Ollama
-    attend encore dans sa file d'`accept()` — établie, inode 0, uid hérité de
-    l'écoute. Elle n'est pas orpheline : Ollama n'est pas refusé à tort."""
-    tables([
+@pytest.mark.parametrize("listen_addr", ["127.0.0.1", "0.0.0.0", "::"])
+@pytest.mark.parametrize("listener, trusted", [(SYSTEM, True), (ME, True), (OTHER, False), (None, False)])
+def test_an_ollama_connection_not_yet_accepted_is_judged_by_its_listener(tables, listen_addr, listener, trusted):
+    """Juste après `connect()`, la socket d'Ollama attend encore dans sa file
+    d'`accept()` : établie, inode 0 — et uid 0 sur la plupart des noyaux, ce
+    qui faisait passer pour root un faux Ollama d'un autre compte qui retarde
+    son `accept()`. Son compte est celui de la socket d'écoute du port ;
+    écoute introuvable : refus."""
+    rows = [
         _row(0, _v4(*CLIENT), _v4(*OLLAMA), ME),
-        _row(1, _v4(*OLLAMA), _v4(*CLIENT), SYSTEM, state="01", inode=0),
-    ])
-    assert loopback_owner.server_is_trusted(CLIENT, OLLAMA) is True
-    tables([
-        _row(0, _v4(*CLIENT), _v4(*OLLAMA), ME),
-        _row(1, _v4(*OLLAMA), _v4(*CLIENT), OTHER, state="01", inode=0),
-    ])
-    assert loopback_owner.server_is_trusted(CLIENT, OLLAMA) is False
+        _row(1, _v4(*OLLAMA), _v4(*CLIENT), 0, state="01", inode=0),
+    ]
+    rows6: list[str] = []
+    if listener is not None:
+        if listen_addr == "::":
+            rows6.append(_row(0, "0" * 32 + ":%04X" % OLLAMA[1], "0" * 32 + ":0000", listener, state="0A"))
+        else:
+            rows.append(_row(2, _v4(listen_addr, OLLAMA[1]), "00000000:0000", listener, state="0A"))
+    tables(rows, rows6)
+    assert loopback_owner.server_is_trusted(CLIENT, OLLAMA) is trusted
 
 
 def test_an_ollama_socket_without_a_process_is_refused(tables):
@@ -346,14 +352,28 @@ def test_a_real_loopback_connection_belongs_to_this_account():
 def test_an_ordinary_kernel_lists_our_own_connections():
     """La sonde qui distingue « connexion coupée » de « noyau qui ne montre
     rien » : sur un Linux ordinaire (CI), nos connexions y figurent."""
-    loopback_owner.lists_own_sockets.cache_clear()
+    loopback_owner.forget_probe()
     assert loopback_owner.lists_own_sockets() is True
 
 
 def test_other_systems_never_claim_to_list_sockets(monkeypatch):
     monkeypatch.setattr(loopback_owner, "supported", lambda: False)
-    loopback_owner.lists_own_sockets.cache_clear()
-    try:
-        assert loopback_owner.lists_own_sockets() is False
-    finally:
-        loopback_owner.lists_own_sockets.cache_clear()
+    loopback_owner.forget_probe()
+    assert loopback_owner.lists_own_sockets() is False
+
+
+def test_a_probe_that_cannot_run_refuses_and_is_never_kept(monkeypatch):
+    """Relecture des correctifs : la sonde ne tournait qu'au moment de
+    l'attaque, et son échec (ports occupés par un autre compte) était gardé
+    comme « ce noyau ne montre rien » — la garde s'effaçait pour de bon."""
+    monkeypatch.setattr(loopback_owner, "supported", lambda: True)
+    loopback_owner.forget_probe()
+
+    def no_port(*_a, **_k):
+        raise OSError("plus de port libre")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(loopback_owner.socket, "socket", no_port)
+        assert loopback_owner.lists_own_sockets() is True  # refus par prudence
+    assert loopback_owner._LISTS_OWN is None  # rien de gardé
+    loopback_owner.forget_probe()

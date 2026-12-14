@@ -49,6 +49,12 @@ logger = logging.getLogger("server")
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    # Garde « autre compte » (Linux, B4) : la table des sockets montre-t-elle nos
+    # connexions ? Sondé AVANT de servir, quand aucun autre compte n'attend son
+    # résultat — sondée au moment d'une attaque, elle pouvait être empêchée.
+    from utils import loopback_owner
+
+    loopback_owner.lists_own_sockets()
     # Initialisation DB (idempotente) au démarrage, comme NWoLApp.__init__.
     from db.schema import initialize_schema
 
