@@ -522,7 +522,10 @@ export function Reader() {
       // Tout événement rend le bouton « J'ai lu ce passage » : la question est
       // arrivée, a échoué, ou la réponse est corrigée.
       setIntensiveBusy(false);
-      if (event.status) {
+      if (event.error) {
+        toast.error(t("intensive.not_saved"));
+        void queryClient.invalidateQueries({ queryKey: ["intensive", id] });
+      } else if (event.status) {
         setCanSkip(false);
         toast.success(t(event.status === "review" ? "intensive.review" : "intensive.validated"));
         void queryClient.invalidateQueries({ queryKey: ["intensive", id] });

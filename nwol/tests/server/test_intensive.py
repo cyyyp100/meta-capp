@@ -186,6 +186,58 @@ def test_the_reader_validates_units_and_offers_to_skip(client, tmp_path, make_pd
     assert {"page": 1, "rank": 2} in intensive.state(doc_id)["review"]
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_unit_is_validated_off_the_event_loop_and_never_claimed_if_unsaved(
+    client, tmp_path, make_pdf, intensive_mode, monkeypatch, fails
+):
+    """Un QCM se corrige sur place, dans la boucle asyncio : la validation (qui
+    lit le PDF et peut attendre PDFium) en sort. Et une validation qui n'a rien
+    écrit n'est pas annoncée « validée »."""
+    import asyncio
+
+    from services import intensive
+
+    doc_id, _path = _doc(tmp_path, make_pdf)
+    question = {"question_type": "qcm", "question": "Que capte la chlorophylle ?",
+                "choices": ["La lumière", "L'eau", "Le sel"], "expected_answer": "La lumière",
+                "explanation": "Elle capte la lumière.", "flashcard": None}
+    monkeypatch.setattr(intensive, "unit_question",
+                        lambda d, p, r, ok, generator=None: ok({**question, "intensive": {"page": p, "rank": r}}))
+    monkeypatch.setattr(intensive, "prepare_page", lambda *a, **k: None)
+    on_loop: list = []
+    real_validate = intensive.validate
+
+    def validate(*args):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        if fails:
+            raise RuntimeError("PDFium occupé")
+        return real_validate(*args)
+
+    monkeypatch.setattr(intensive, "validate", validate)
+
+    def receive(ws, wanted):
+        for _ in range(20):
+            event = ws.receive_json()
+            if event.get("type") == wanted:
+                return event
+        raise AssertionError(wanted)
+
+    with client.websocket_connect(f"/api/reader/{doc_id}/stream") as ws:
+        ws.send_json({"type": "intensive_question", "page": 1, "rank": 1})
+        receive(ws, "qa_question")
+        ws.send_json({"type": "qa_answer", "question": question["question"], "answer": "La lumière", "page": 1})
+        progress = receive(ws, "intensive_progress")
+    assert on_loop == [False]
+    if fails:
+        assert progress.get("error") is True and "status" not in progress
+    else:
+        assert progress["status"] == "valid"
+
+
 def test_intensive_routes(client, tmp_path, make_pdf):
     doc_id, _path = _doc(tmp_path, make_pdf)
     state = client.get(f"/api/intensive/{doc_id}").json()
@@ -277,6 +329,28 @@ def test_a_question_asked_while_its_page_is_prepared_is_served_at_the_end(client
     assert got[0]["intensive"] == {"page": 2, "rank": 1}
     pending[0]({})  # un rappel en double ne sert pas deux fois
     assert len(got) == 1
+
+
+def test_economy_mode_prepares_nothing_in_the_background(client, tmp_path, make_pdf, monkeypatch):
+    """Mode économe : aucune préparation en fond (ouverture, page suivante) ne
+    passe devant la question de l'élève ; celle qu'on attend se prépare
+    toujours, au premier plan."""
+    from services import intensive, llm_models
+
+    monkeypatch.setattr(llm_models, "economy", lambda: True)
+    doc_id, _path = _doc(tmp_path, make_pdf)
+    intensive.forget()
+    calls: list = []
+
+    def generator(context, ok, err, model=""):
+        calls.append(1)
+        ok({1: {**QUESTION}})
+
+    assert intensive.prepare_page(doc_id, 1, generator=generator) is False
+    assert calls == []
+    got: list = []
+    intensive.unit_question(doc_id, 1, 1, got.append, generator=generator)
+    assert calls == [1] and got and got[0]["question"] == QUESTION["question"]
 
 
 def test_background_preparations_are_bounded(client, tmp_path, make_pdf, monkeypatch):

@@ -454,7 +454,13 @@ OLLAMA_BACKGROUND_TASKS: frozenset[str] = frozenset({
     "lang_episode_text", "lang_episode_text_hanzi",
     "lang_episode_glossary", "lang_episode_glossary_pron", "lang_episode_notes_point",
     "lang_point_lesson", "lang_weekly_analysis",
+    "intensive_prefetch",
 })
+# Libellé de la préparation EN FOND des questions de l'Intensif (page suivante,
+# page de reprise à l'ouverture) : suspendue en mode économe comme les autres
+# tâches de fond. La question qu'on attend, elle, reste `intensive_questions`,
+# servie au premier plan (question de secours après INTENSIVE_QUESTION_WAIT_S).
+INTENSIVE_PREFETCH_TASK = "intensive_prefetch"
 
 
 def _slowdown() -> tuple[float, float]:

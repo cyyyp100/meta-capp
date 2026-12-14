@@ -45,6 +45,8 @@ export interface IntensiveProgressEvent {
   page: number;
   rank: number;
   status?: "valid" | "review";
+  // La validation n'a pas pu être enregistrée : l'unité reste à valider.
+  error?: boolean;
   attempts?: number;
   can_skip?: boolean;
 }

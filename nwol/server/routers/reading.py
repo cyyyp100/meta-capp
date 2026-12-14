@@ -892,9 +892,22 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
         try:
             progress = intensive.validate(doc_id, unit[0], unit[1], status)
         except Exception:
-            logger.debug("Validation Intensif ignorée", exc_info=True)
+            logger.warning("Validation Intensif impossible", exc_info=True)
             progress = None
+        if progress is None:
+            # Rien d'écrit (PDF occupé, base refusée…) : ne pas annoncer « validé ».
+            return {"type": "intensive_progress", "page": unit[0], "rank": unit[1], "error": True}
         return {"type": "intensive_progress", "page": unit[0], "rank": unit[1], "status": status, "state": progress}
+
+    def validate_later(unit: tuple[int, int], status: str) -> None:
+        """Depuis un rappel (boucle ou fil d'Ollama) : la validation lit le PDF
+        et la base, elle part dans l'exécuteur — jamais dans la boucle asyncio,
+        ni dans le fil unique des générations."""
+
+        async def run() -> None:
+            await out.put(await loop.run_in_executor(None, _intensive_event, unit, status))
+
+        loop.call_soon_threadsafe(lambda: asyncio.ensure_future(run()))
 
     async def handle(msg: ReaderMessage) -> None:
         """Traite UN message du client. Une exception n'y ferme plus le canal
@@ -1294,7 +1307,7 @@ async def reader_stream(ws: WebSocket, doc_id: int) -> None:
                     # pour « Je bloque ».
                     if verdict in ("correct", "partial"):
                         state["intensive_unit"] = None
-                        push_threadsafe(loop, out, _intensive_event(unit, "valid"))
+                        validate_later(unit, "valid")
                     else:
                         attempts = state["intensive_attempts"].get(unit, 0) + 1
                         state["intensive_attempts"][unit] = attempts

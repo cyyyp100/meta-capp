@@ -19,6 +19,7 @@ from collections import OrderedDict
 from typing import Callable
 
 from config.settings import (
+    INTENSIVE_PREFETCH_TASK,
     INTENSIVE_PREPARE_PENDING_MAX,
     INTENSIVE_QUESTION_CACHE_PAGES,
     INTENSIVE_QUESTION_WAIT_S,
@@ -257,6 +258,10 @@ def prepare_page(
     préparera quand on la demandera. `units` : celles déjà lues (avec texte)."""
     from llm import ollama_client
 
+    if background and ollama_client.background_suspended(INTENSIVE_PREFETCH_TASK):
+        # Mode économe : pas de génération que personne n'a demandée devant la
+        # question de l'élève ; la page se préparera quand on la demandera.
+        return False
     try:
         doc = _document(doc_id)
     except Exception:
